@@ -1,0 +1,4 @@
+# Protect all .json files from direct web access
+<Files "*.json">
+    Require all denied
+</Files>

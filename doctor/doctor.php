@@ -1,408 +1,245 @@
 <?php
-error_reporting(E_ERROR | E_PARSE);
-// Initialize JSON files
-function init_db() {
-    $files = ['patients', 'invoices', 'public_invoices'];
-    foreach ($files as $f) {
-        if (!file_exists("$f.json")) {
-            file_put_contents("$f.json", json_encode([], JSON_PRETTY_PRINT));
-        }
-    }
-}
-init_db();
-// --- JSON CRUD UTILS (robust, id-based) ---
+session_start();
+
+// --- 1. DATA LAYER (JSON HANDLING) ---
 function read_collection($db) {
-    $json = @file_get_contents("$db.json");
-    return $json ? json_decode($json, true) : [];
+  if (!file_exists($db . ".json")) return [];
+  $a = file_get_contents($db . ".json");
+  return json_decode($a, true) ?? [];
 }
+
 function write_collection($db, $entry) {
-    $data = read_collection($db);
-    $data[] = $entry;
-    file_put_contents("$db.json", json_encode($data, JSON_PRETTY_PRINT));
+  create_collection($db);
+  $a = file_get_contents($db . ".json");
+  $data = json_decode($a, true) ?? [];
+  array_push($data, $entry);
+  $file = fopen($db . ".json", "w");
+  fwrite($file, json_encode($data, JSON_PRETTY_PRINT));
+  fclose($file);
 }
-function update_collection($db, $id_field, $id_value, $updated_entry) {
-    $data = read_collection($db);
-    foreach ($data as $i => $entry) {
-        if (isset($entry[$id_field]) && $entry[$id_field] === $id_value) {
-            $data[$i] = $updated_entry;
-            file_put_contents("$db.json", json_encode($data, JSON_PRETTY_PRINT));
-            return true;
-        }
+
+function update_collection($db, $old_entry, $new_entry) {
+  // Read
+  $a = file_get_contents($db . ".json");
+  $data = json_decode($a, true);
+  $newData = [];
+  
+  // Replace
+  foreach ($data as $entry) {
+      if ($entry['id'] === $old_entry['id']) {
+          $newData[] = $new_entry;
+      } else {
+          $newData[] = $entry;
+      }
+  }
+  
+  // Write
+  $file = fopen($db . ".json", "w");
+  fwrite($file, json_encode($newData, JSON_PRETTY_PRINT));
+  fclose($file);
+}
+
+function create_collection($db) {
+  if (!file_exists($db . ".json")) {
+    file_put_contents($db . ".json", json_encode([], JSON_PRETTY_PRINT));
+  }
+}
+
+function find_collection($db, $criteria) {
+  if (!file_exists($db . ".json")) return null;
+  $a = file_get_contents($db . ".json");
+  $data = json_decode($a, true);
+  if (!$data) return null;
+  foreach ($data as $entry) {
+    $match = true;
+    foreach ($criteria as $key => $value) {
+      if (!isset($entry[$key]) || $entry[$key] !== $value) {
+        $match = false;
+        break;
+      }
     }
-    return false;
+    if ($match) return $entry;
+  }
+  return null;
 }
-function delete_collection($db, $id_field, $id_value) {
-    $data = read_collection($db);
-    $filtered = array_filter($data, function($e) use ($id_field, $id_value) {
-        return !isset($e[$id_field]) || $e[$id_field] !== $id_value;
-    });
-    file_put_contents("$db.json", json_encode(array_values($filtered), JSON_PRETTY_PRINT));
-}
-function find_collection($db, $id_field, $id_value) {
-    $data = read_collection($db);
+
+function find_many_collections($db, $criteria) {
+    if (!file_exists($db . ".json")) return [];
+    $a = file_get_contents($db . ".json");
+    $data = json_decode($a, true);
+    if (!$data) return [];
+    $results = [];
     foreach ($data as $entry) {
-        if (isset($entry[$id_field]) && $entry[$id_field] === $id_value) {
-            return $entry;
+      $match = true;
+      foreach ($criteria as $key => $value) {
+        if (!isset($entry[$key]) || $entry[$key] !== $value) {
+          $match = false;
+          break;
         }
+      }
+      if ($match) $results[] = $entry;
     }
-    return null;
+    return $results;
 }
-function find_many_collections($db, $field, $value) {
-    $data = read_collection($db);
-    return array_filter($data, function($e) use ($field, $value) {
-        return isset($e[$field]) && stripos($e[$field], $value) !== false;
-    });
-}
-function find_all($db) {
-    return read_collection($db);
-}
-// --- Handle AJAX requests ---
+
+// --- 2. APP CONTROLLER ---
+
+create_collection('users');
+create_collection('invoices');
+
+$error = '';
+$success = '';
+
+// Form Handling
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    header('Content-Type: application/json');
     $action = $_POST['action'] ?? '';
-    switch ($action) {
-        case 'create_invoice':
-        case 'update_invoice':
-            $is_update = ($action === 'update_invoice');
-            $id = $is_update ? trim($_POST['id']) : uniqid('inv_');
-            $invoice = [
-                'id' => $id,
-                'patient_name' => trim($_POST['patient_name']),
-                'age' => (int)$_POST['age'],
-                'gender' => $_POST['gender'],
-                'phone' => $_POST['phone'],
-                'weight' => (float)$_POST['weight'],
-                'symptoms' => array_filter(array_map('trim', explode(',', $_POST['symptoms'] ?? ''))),
-                'medicines' => json_decode($_POST['medicines'], true) ?: [],
-                'diagnoses' => array_filter(array_map('trim', explode(',', $_POST['diagnoses'] ?? ''))),
-                'services' => json_decode($_POST['services'], true) ?: [],
-                'discount_percent' => (float)$_POST['discount_percent'],
-                'tax_percent' => (float)$_POST['tax_percent'],
-                'created_at' => $is_update ? $_POST['created_at'] : date('c')
+
+    // REGISTER
+    if ($action === 'register') {
+        $email = $_POST['email'];
+        $phone = $_POST['phone'];
+        $pass = $_POST['password'];
+        
+        if (strlen($phone) < 10) $error = "Phone number invalid.";
+        elseif (strlen($pass) <= 5) $error = "Password must be > 5 chars.";
+        elseif (find_collection('users', ['email' => $email])) $error = "Email already exists.";
+        else {
+            $user = [
+                'id' => uniqid(),
+                'name' => $_POST['name'],
+                'email' => $email,
+                'phone' => $phone,
+                'address' => $_POST['address'],
+                'password' => password_hash($pass, PASSWORD_DEFAULT)
             ];
-
-            // Force medicine price = 0 (as per requirement — no medicine cost in form)
-            foreach ($invoice['medicines'] as &$med) {
-                $med['price'] = 0.0;
-            }
-
-            // Calculate totals
-            $med_total = 0;
-            foreach ($invoice['medicines'] as &$med) {
-                $med_total += $med['price'] * (int)($med['quantity'] ?? 1);
-            }
-            $serv_total = 0;
-            foreach ($invoice['services'] as &$serv) {
-                $serv['price'] = (float)($serv['price'] ?? 0);
-                $serv_total += $serv['price'] * (int)($serv['quantity'] ?? 1);
-            }
-            $subtotal = $med_total + $serv_total;
-            $discount = $subtotal * ($invoice['discount_percent'] / 100);
-            $after_discount = $subtotal - $discount;
-            $tax = $after_discount * ($invoice['tax_percent'] / 100);
-            $grand_total = $after_discount + $tax;
-
-            $invoice['medicines_total'] = $med_total;
-            $invoice['services_total'] = $serv_total;
-            $invoice['subtotal'] = $subtotal;
-            $invoice['discount_amount'] = $discount;
-            $invoice['tax_amount'] = $tax;
-            $invoice['grand_total'] = $grand_total;
-
-            if ($is_update) {
-                $updated = update_collection('invoices', 'id', $id, $invoice);
-                if (!$updated) {
-                    echo json_encode(['error' => 'Invoice not found for update']);
-                    exit;
-                }
-            } else {
-                write_collection('invoices', $invoice);
-                // Save/Update patient
-                $patient = [
-                    'phone' => $invoice['phone'],
-                    'name' => $invoice['patient_name'],
-                    'age' => $invoice['age'],
-                    'gender' => $invoice['gender'],
-                    'weight' => $invoice['weight'],
-                    'last_visit' => $invoice['created_at'],
-                    'total_visits' => 1
-                ];
-                $existing = find_collection('patients', 'phone', $invoice['phone']);
-                if ($existing) {
-                    $patient['total_visits'] = $existing['total_visits'] + 1;
-                    update_collection('patients', 'phone', $invoice['phone'], $patient);
-                } else {
-                    write_collection('patients', $patient);
-                }
-            }
-            echo json_encode(['success' => true, 'id' => $invoice['id']]);
+            write_collection('users', $user);
+            $_SESSION['user_id'] = $user['id'];
+            header("Location: doctor3.php");
             exit;
+        }
+    }
 
-        case 'get_invoice':
-            $id = $_POST['id'];
-            $inv = find_collection('invoices', 'id', $id);
-            echo json_encode($inv ?: []);
+    // LOGIN
+    if ($action === 'login') {
+        $user = find_collection('users', ['email' => $_POST['email']]);
+        if ($user && password_verify($_POST['password'], $user['password'])) {
+            $_SESSION['user_id'] = $user['id'];
+            header("Location: doctor3.php");
             exit;
+        } else {
+            $error = "Invalid credentials.";
+        }
+    }
 
-        case 'delete_invoice':
-            $id = $_POST['id'];
-            delete_collection('invoices', 'id', $id);
-            echo json_encode(['success' => true]);
-            exit;
+    // SAVE INVOICE (CREATE OR UPDATE)
+    if ($action === 'save_invoice' && isset($_SESSION['user_id'])) {
+        $existing_id = $_POST['invoice_id'];
+        $inv_id = $existing_id ?: uniqid();
+        
+        $data = [
+            'id' => $inv_id,
+            'doctor_id' => $_SESSION['user_id'],
+            'date' => $_POST['date'],
+            'created_at' => date('Y-m-d H:i:s'),
+            'patient' => [
+                'name' => $_POST['p_name'],
+                'phone' => $_POST['p_phone'],
+                'age' => $_POST['p_age'],
+                'gender' => $_POST['p_gender'],
+                'weight' => $_POST['p_weight'],
+            ],
+            'symptoms' => json_decode($_POST['symptoms_json'], true),
+            'diagnosis' => json_decode($_POST['diagnosis_json'], true),
+            'medicines' => json_decode($_POST['medicines_json'], true),
+            'services' => json_decode($_POST['services_json'], true),
+            'financials' => [
+                'gst_enabled' => isset($_POST['gst_enabled']),
+                'gst_percent' => $_POST['gst_percent'] ?? 0,
+                'discount_enabled' => isset($_POST['discount_enabled']),
+                'discount_percent' => $_POST['discount_percent'] ?? 0,
+                'total' => $_POST['final_total'] ?? 0
+            ]
+        ];
 
-        case 'search_invoices':
-            $term = trim($_POST['term']);
-            $by = $_POST['by'] ?? 'name';
-            $results = [];
-            if ($term) {
-                if ($by === 'phone') {
-                    $results = find_many_collections('invoices', 'phone', $term);
-                } else {
-                    $results = find_many_collections('invoices', 'patient_name', $term);
-                }
-            } else {
-                $results = find_all('invoices');
-            }
-            usort($results, fn($a, $b) => strtotime($b['created_at']) <=> strtotime($a['created_at']));
-            echo json_encode(array_values($results));
-            exit;
+        if ($existing_id) {
+            $old = find_collection('invoices', ['id' => $existing_id]);
+            update_collection('invoices', $old, $data);
+        } else {
+            write_collection('invoices', $data);
+        }
+        
+        header("Location: doctor3.php?view=history");
+        exit;
+    }
 
-        case 'create_public_link':
-            $id = $_POST['id'];
-            $public_id = 'pub_' . substr(uniqid(), -8);
-            $inv = find_collection('invoices', 'id', $id);
-            if ($inv) {
-                write_collection('public_invoices', [
-                    'public_id' => $public_id,
-                    'invoice_id' => $id,
-                    'created_at' => date('c')
-                ]);
-                echo json_encode(['success' => true, 'link' => "?view=$public_id"]);
-            } else {
-                echo json_encode(['error' => 'Invoice not found']);
-            }
-            exit;
-
-        case 'get_public_invoice':
-            $public_id = $_POST['public_id'];
-            $pub = find_collection('public_invoices', 'public_id', $public_id);
-            if ($pub) {
-                $inv = find_collection('invoices', 'id', $pub['invoice_id']);
-                echo json_encode($inv ?: []);
-            } else {
-                echo json_encode([]);
-            }
-            exit;
-
-        default:
-            echo json_encode(['error' => 'Invalid action']);
-            exit;
+    // UPDATE PROFILE
+    if ($action === 'update_profile' && isset($_SESSION['user_id'])) {
+        $old = find_collection('users', ['id' => $_SESSION['user_id']]);
+        $new = $old;
+        $new['name'] = $_POST['name'];
+        $new['email'] = $_POST['email'];
+        $new['phone'] = $_POST['phone'];
+        $new['address'] = $_POST['address'];
+        if (!empty($_POST['password']) && strlen($_POST['password']) > 5) {
+            $new['password'] = password_hash($_POST['password'], PASSWORD_DEFAULT);
+        }
+        update_collection('users', $old, $new);
+        $success = "Profile updated.";
     }
 }
-// Handle public view
-if (isset($_GET['view'])) {
-    $public_id = $_GET['view'];
-    $pub = find_collection('public_invoices', 'public_id', $public_id);
-    $inv = $pub ? find_collection('invoices', 'id', $pub['invoice_id']) : null;
-    if (!$inv) {
-        die('<div style="padding:40px;text-align:center;font-family:sans-serif;color:#d32f2f">❌ Invalid or expired link</div>');
-    }
-    ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Medical Invoice - <?= htmlspecialchars($inv['patient_name']) ?></title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Source+Sans+Pro:wght@400;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">
-    <style>
-        * { margin:0; padding:0; box-sizing:border-box; }
-        body {
-            font-family: 'Source Sans Pro', sans-serif;
-            background:#f8f9fa;
-            color:#333;
-            line-height:1.6;
-            padding:20px;
-        }
-        .container {
-            max-width:900px;
-            margin:0 auto;
-            background:white;
-            border-radius:12px;
-            box-shadow:0 5px 20px rgba(0,0,0,0.08);
-            overflow:hidden;
-        }
-        .header {
-            background:#1976d2;
-            color:white;
-            padding:25px 30px;
-            text-align:center;
-        }
-        .header h1 { font-size:28px; font-weight:600; }
-        .header p { opacity:0.9; margin-top:5px; }
-        .content { padding:30px; }
-        .section { margin-bottom:25px; }
-        .section-title {
-            font-size:18px;
-            font-weight:600;
-            color:#1976d2;
-            margin-bottom:12px;
-            padding-bottom:6px;
-            border-bottom:2px solid #e0e0e0;
-        }
-        .row { display:flex; flex-wrap:wrap; gap:15px; margin-bottom:10px; }
-        .col-6 { flex:1 1 45%; }
-        .label { font-weight:600; color:#555; }
-        .value { margin-top:3px; }
-        .list-item { background:#f5f9ff; padding:10px; border-radius:6px; margin-bottom:8px; }
-        .table { width:100%; border-collapse:collapse; margin-top:10px; }
-        .table th,
-        .table td { padding:10px; text-align:left; border-bottom:1px solid #eee; }
-        .table th { background:#f0f7ff; font-weight:600; }
-        .total-row { font-weight:600; }
-        .footer {
-            text-align:center;
-            padding:20px;
-            background:#f5f9ff;
-            color:#666;
-            font-size:14px;
-        }
-        @media (max-width:600px) {
-            .row { flex-direction:column; }
-            .col-6 { flex:1 1 100%; }
-            .content { padding:15px; }
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Medical Invoice</h1>
-            <p><?= htmlspecialchars($inv['created_at']) ?></p>
-        </div>
-        <div class="content">
-            <div class="section">
-                <div class="section-title">Patient Information</div>
-                <div class="row">
-                    <div class="col-6">
-                        <div class="label">Name</div>
-                        <div class="value"><?= htmlspecialchars($inv['patient_name']) ?></div>
-                    </div>
-                    <div class="col-6">
-                        <div class="label">Age / Gender</div>
-                        <div class="value"><?= $inv['age'] ?> / <?= $inv['gender'] ?></div>
-                    </div>
-                </div>
-                <div class="row">
-                    <div class="col-6">
-                        <div class="label">Phone</div>
-                        <div class="value"><?= htmlspecialchars($inv['phone']) ?></div>
-                    </div>
-                    <div class="col-6">
-                        <div class="label">Weight</div>
-                        <div class="value"><?= $inv['weight'] ?> kg</div>
-                    </div>
-                </div>
-            </div>
-            <?php if (!empty($inv['symptoms'])): ?>
-            <div class="section">
-                <div class="section-title">Symptoms Reported</div>
-                <?php foreach ($inv['symptoms'] as $s): ?>
-                <div class="list-item"><?= htmlspecialchars($s) ?></div>
-                <?php endforeach; ?>
-            </div>
-            <?php endif; ?>
-            <?php if (!empty($inv['diagnoses'])): ?>
-            <div class="section">
-                <div class="section-title">Diagnoses</div>
-                <?php foreach ($inv['diagnoses'] as $d): ?>
-                <div class="list-item"><?= htmlspecialchars($d) ?></div>
-                <?php endforeach; ?>
-            </div>
-            <?php endif; ?>
-            <?php if (!empty($inv['medicines'])): ?>
-            <div class="section">
-                <div class="section-title">Medicines Prescribed</div>
-                <table class="table">
-                    <thead>
-                        <tr>
-                            <th>Medicine</th>
-                            <th>Qty</th>
-                            <th>When</th>
-                            <th>Timing</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($inv['medicines'] as $m): ?>
-                        <tr>
-                            <td><?= htmlspecialchars($m['name']) ?></td>
-                            <td><?= $m['quantity'] ?></td>
-                            <td><?= htmlspecialchars($m['food'] ?? '—') ?></td>
-                            <td><?= htmlspecialchars($m['timing'] ?? '—') ?></td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-            <?php endif; ?>
-            <div class="section">
-                <div class="section-title">Billing Summary</div>
-                <table class="table">
-                    <thead>
-                        <tr>
-                            <th>Item</th>
-                            <th>Qty</th>
-                            <th>Price</th>
-                            <th>Total</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php foreach ($inv['services'] as $s): ?>
-                        <tr>
-                            <td><?= htmlspecialchars($s['name']) ?></td>
-                            <td><?= $s['quantity'] ?></td>
-                            <td>₹<?= number_format($s['price'], 2) ?></td>
-                            <td>₹<?= number_format($s['price'] * $s['quantity'], 2) ?></td>
-                        </tr>
-                        <?php endforeach; ?>
-                        <?php foreach ($inv['medicines'] as $m): ?>
-                        <tr>
-                            <td><?= htmlspecialchars($m['name']) ?> (Med)</td>
-                            <td><?= $m['quantity'] ?></td>
-                            <td>—</td> <!-- No price shown for medicines -->
-                            <td>—</td>
-                        </tr>
-                        <?php endforeach; ?>
-                        <tr class="total-row">
-                            <td colspan="3">Subtotal</td>
-                            <td>₹<?= number_format($inv['subtotal'], 2) ?></td>
-                        </tr>
-                        <tr>
-                            <td colspan="3">Discount (<?= $inv['discount_percent'] ?>%)</td>
-                            <td>-₹<?= number_format($inv['discount_amount'], 2) ?></td>
-                        </tr>
-                        <tr>
-                            <td colspan="3">Tax (<?= $inv['tax_percent'] ?>%)</td>
-                            <td>+₹<?= number_format($inv['tax_amount'], 2) ?></td>
-                        </tr>
-                        <tr class="total-row" style="background:#e3f2fd">
-                            <td colspan="3">Grand Total</td>
-                            <td>₹<?= number_format($inv['grand_total'], 2) ?></td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-        <div class="footer">
-            This is a digitally signed medical invoice. No physical signature required.
-        </div>
-    </div>
-</body>
-</html>
-    <?php
+
+if (isset($_GET['logout'])) {
+    session_destroy();
+    header("Location: doctor3.php");
     exit;
+}
+
+// Data Loading
+$currentUser = null;
+$dashboardData = ['income' => 0, 'viral' => []];
+$history = [];
+$unique_patients = []; 
+$unique_medicines = [];
+
+if (isset($_SESSION['user_id'])) {
+    $currentUser = find_collection('users', ['id' => $_SESSION['user_id']]);
+    $all_invoices = find_many_collections('invoices', ['doctor_id' => $_SESSION['user_id']]);
+    
+    $thirty_days_ago = strtotime('-30 days');
+    $symptom_counts = [];
+
+    foreach ($all_invoices as $inv) {
+        // Auto Suggest Indexes
+        $unique_patients[$inv['patient']['phone']] = $inv['patient']; 
+        if(isset($inv['medicines'])) {
+            foreach($inv['medicines'] as $m) $unique_medicines[$m['name']] = $m['name'];
+        }
+
+        // Stats
+        $invDate = strtotime($inv['date']);
+        if ($invDate >= $thirty_days_ago) {
+            $dashboardData['income'] += floatval($inv['financials']['total']);
+            if (isset($inv['symptoms'])) {
+                foreach ($inv['symptoms'] as $sym) {
+                    $name = strtolower(trim($sym['name']));
+                    if($name) $symptom_counts[$name] = ($symptom_counts[$name] ?? 0) + 1;
+                }
+            }
+        }
+    }
+    arsort($symptom_counts);
+    $dashboardData['viral'] = array_slice($symptom_counts, 0, 5);
+    $history = array_reverse($all_invoices);
+}
+
+// Public Share View
+$publicInvoice = null;
+$doctorDetails = null;
+if (isset($_GET['share_id'])) {
+    $publicInvoice = find_collection('invoices', ['id' => $_GET['share_id']]);
+    if ($publicInvoice) {
+        $doctorDetails = find_collection('users', ['id' => $publicInvoice['doctor_id']]);
+    }
 }
 ?>
 <!DOCTYPE html>
@@ -410,1293 +247,424 @@ if (isset($_GET['view'])) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Doctor Dashboard</title>
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">
+    <title>Medipharma</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
-        :root {
-            --primary: #1976d2;
-            --primary-dark: #1565c0;
-            --secondary: #f5f9ff;
-            --danger: #e53935;
-            --success: #43a047;
-            --light: #f8f9fa;
-            --dark: #212121;
-            --gray: #757575;
-            --border: #e0e0e0;
-        }
-        * { margin:0; padding:0; box-sizing:border-box; }
-        body {
-            font-family: 'Roboto', sans-serif;
-            background-color: #f5f7fa;
-            color: var(--dark);
-            line-height: 1.5;
-        }
-        .dashboard {
-            display: grid;
-            grid-template-columns: 260px 1fr;
-            min-height: 100vh;
-        }
-        .sidebar {
-            background: white;
-            box-shadow: 2px 0 10px rgba(0,0,0,0.08);
-            padding: 20px 0;
-            height: 100vh;
-            position: fixed;
-            width: 260px;
-            z-index: 100;
-        }
-        .logo {
-            padding: 0 20px 20px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-        .logo i { font-size: 28px; color: var(--primary); }
-        .logo h2 {
-            font-family: 'Poppins', sans-serif;
-            font-weight: 600;
-            font-size: 20px;
-            color: var(--primary);
-        }
-        .nav-links {
-            padding: 15px 0;
-        }
-        .nav-item {
-            padding: 12px 20px;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            cursor: pointer;
-            transition: all 0.2s;
-            font-weight: 500;
-        }
-        .nav-item:hover, .nav-item.active {
-            background: var(--secondary);
-            color: var(--primary);
-        }
-        .nav-item i { font-size: 20px; }
-        .main-content {
-            margin-left: 260px;
-            padding: 25px;
-        }
-        .header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 25px;
-            flex-wrap: wrap;
-            gap: 15px;
-        }
-        .page-title {
-            font-family: 'Poppins', sans-serif;
-            font-size: 26px;
-            font-weight: 600;
-            color: var(--dark);
-        }
-        .btn {
-            padding: 10px 20px;
-            border-radius: 6px;
-            font-weight: 500;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            transition: all 0.2s;
-            border: none;
-            font-size: 14px;
-        }
-        .btn-primary {
-            background: var(--primary);
-            color: white;
-        }
-        .btn-primary:hover {
-            background: var(--primary-dark);
-        }
-        .btn-outline {
-            background: transparent;
-            border: 1px solid var(--primary);
-            color: var(--primary);
-        }
-        .btn-outline:hover {
-            background: var(--secondary);
-        }
-        .btn-danger {
-            background: var(--danger);
-            color: white;
-        }
-        .btn-success {
-            background: var(--success);
-            color: white;
-        }
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 20px;
-            margin-bottom: 30px;
-        }
-        .stat-card {
-            background: white;
-            border-radius: 10px;
-            padding: 20px;
-            box-shadow: 0 3px 10px rgba(0,0,0,0.05);
-            border-left: 4px solid var(--primary);
-        }
-        .stat-card.danger { border-left-color: var(--danger); }
-        .stat-card.success { border-left-color: var(--success); }
-        .stat-title {
-            font-size: 14px;
-            color: var(--gray);
-            margin-bottom: 8px;
-        }
-        .stat-value {
-            font-size: 28px;
-            font-weight: 600;
-            color: var(--dark);
-        }
-        .stat-change {
-            font-size: 13px;
-            margin-top: 5px;
-        }
-        .section {
-            background: white;
-            border-radius: 10px;
-            box-shadow: 0 3px 10px rgba(0,0,0,0.05);
-            margin-bottom: 30px;
-            overflow: hidden;
-        }
-        .section-header {
-            padding: 18px 24px;
-            background: var(--secondary);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-weight: 600;
-            font-size: 18px;
-            border-bottom: 1px solid var(--border);
-        }
-        .section-body {
-            padding: 20px 24px;
-        }
-        .search-box {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 20px;
-            flex-wrap: wrap;
-        }
-        .search-input {
-            flex: 1;
-            min-width: 200px;
-            padding: 10px 15px;
-            border: 1px solid var(--border);
-            border-radius: 6px;
-            font-size: 15px;
-        }
-        .table-responsive {
-            overflow-x: auto;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-        th, td {
-            padding: 14px 16px;
-            text-align: left;
-            border-bottom: 1px solid var(--border);
-        }
-        th {
-            background-color: var(--secondary);
-            font-weight: 600;
-            color: var(--dark);
-        }
-        tr:hover td {
-            background-color: rgba(25, 118, 210, 0.03);
-        }
-        .tag {
-            display: inline-block;
-            padding: 4px 10px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 500;
-        }
-        .tag-primary { background: var(--secondary); color: var(--primary); }
-        .tag-danger { background: #ffebee; color: var(--danger); }
-        .modal {
-            display: none;
-            position: fixed;
-            z-index: 1000;
-            left: 0;
-            top: 0;
-            width: 100%;
-            height: 100%;
-            background: rgba(0,0,0,0.5);
-            align-items: center;
-            justify-content: center;
-        }
-        .modal-content {
-            background: white;
-            width: 90%;
-            max-width: 800px;
-            max-height: 90vh;
-            border-radius: 12px;
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
-        }
-        .modal-header {
-            padding: 20px 24px;
-            background: var(--primary);
-            color: white;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-        .modal-title {
-            font-size: 20px;
-            font-weight: 600;
-        }
-        .close-modal {
-            background: none;
-            border: none;
-            color: white;
-            font-size: 24px;
-            cursor: pointer;
-        }
-        .modal-body {
-            padding: 24px;
-            overflow-y: auto;
-            flex: 1;
-        }
-        .form-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 20px;
-        }
-        .form-group {
-            margin-bottom: 16px;
-        }
-        .form-label {
-            display: block;
-            margin-bottom: 6px;
-            font-weight: 500;
-            color: var(--dark);
-        }
-        .form-control {
-            width: 100%;
-            padding: 10px 14px;
-            border: 1px solid var(--border);
-            border-radius: 6px;
-            font-size: 15px;
-        }
-        .form-control:focus {
-            outline: none;
-            border-color: var(--primary);
-            box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.2);
-        }
-        .btn-group {
-            display: flex;
-            gap: 10px;
-            margin-top: 20px;
-            flex-wrap: wrap;
-        }
-        .list-editor {
-            border: 1px solid var(--border);
-            border-radius: 6px;
-            padding: 12px;
-            background: #fafcff;
-        }
-        .list-header {
-            display: flex;
-            justify-content: space-between;
-            margin-bottom: 10px;
-        }
-        .list-items {
-            max-height: 250px;
-            overflow-y: auto;
-            margin-bottom: 10px;
-            padding-right: 5px;
-        }
-        .list-item {
-            display: flex;
-            justify-content: space-between;
-            padding: 10px;
-            background: white;
-            border-radius: 6px;
-            margin-bottom: 8px;
-            font-size: 14px;
-            align-items: flex-start;
-        }
-        .list-actions button {
-            background: none;
-            border: none;
-            color: var(--gray);
-            cursor: pointer;
-            font-size: 18px;
-            width: 24px;
-            height: 24px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        .list-actions button:hover { color: var(--danger); }
-        /* FIXED: Styled inputs inside lists */
-        .list-item input[type="text"],
-        .list-item input[type="number"],
-        .list-item select {
-            padding: 6px 10px;
-            border: 1px solid var(--border);
-            border-radius: 4px;
-            font-size: 14px;
-            background: #fcfdff;
-            width: auto;
-        }
-        .list-item input[type="number"] {
-            width: 70px;
-        }
-        .list-item select {
-            padding: 6px 8px;
-            background: white;
-            min-width: 100px;
-        }
-        @media (max-width: 992px) {
-            .dashboard { grid-template-columns: 1fr; }
-            .sidebar { width: 100%; height: auto; position: relative; }
-            .main-content { margin-left: 0; }
-        }
-        @media (max-width: 768px) {
-            .header { flex-direction: column; align-items: flex-start; }
-            .stats-grid { grid-template-columns: 1fr; }
-            .form-grid { grid-template-columns: 1fr; }
-        }
+        body { font-family: 'Inter', sans-serif; background-color: #f8f9fa; color: #1a1a1a; }
+        .sidebar-link.active { background-color: #000; color: #fff; }
+        @media print { .no-print { display: none !important; } body { background: white; } }
     </style>
 </head>
 <body>
-<!-- SIDEBAR -->
-<div class="sidebar">
-    <div class="logo">
-        <i class="material-icons">local_hospital</i>
-        <h2>MediCare</h2>
-    </div>
-    <div class="nav-links">
-        <div class="nav-item active" data-target="dashboard">
-            <i class="material-icons">dashboard</i>
-            <span>Dashboard</span>
-        </div>
-        <div class="nav-item" data-target="create-invoice">
-            <i class="material-icons">add_circle</i>
-            <span>New Invoice</span>
-        </div>
-        <div class="nav-item" data-target="history">
-            <i class="material-icons">history</i>
-            <span>History</span>
-        </div>
-        <div class="nav-item" data-target="insights">
-            <i class="material-icons">insights</i>
-            <span>Insights</span>
-        </div>
-        <div class="nav-item" onclick="window.location.href='/logout.php'">
-            <i class="material-icons">logout</i>
-            <span>Logout</span>
-        </div>
-    </div>
-</div>
-<!-- MAIN CONTENT -->
-<div class="main-content">
-    <div class="header">
-        <h1 class="page-title">Doctor Dashboard</h1>
-        <button class="btn btn-primary" id="new-invoice-btn">
-            <i class="material-icons">add</i>
-            New Invoice
-        </button>
-    </div>
-    <!-- STATS CARDS -->
-    <div class="stats-grid" id="stats-cards">
-        <!-- populated by JS -->
-    </div>
-    <!-- DASHBOARD SECTION -->
-    <div class="section" id="dashboard-section">
-        <div class="section-header">
-            <span>Recent Invoices</span>
-            <button class="btn btn-outline" id="view-all-history">
-                <i class="material-icons">list</i> View All
-            </button>
-        </div>
-        <div class="section-body">
-            <div class="table-responsive">
-                <table id="recent-invoices-table">
-                    <thead>
-                        <tr>
-                            <th>Patient</th>
-                            <th>Date</th>
-                            <th>Amount</th>
-                            <th>Status</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <!-- populated by JS -->
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-    <!-- CREATE/EDIT INVOICE MODAL -->
-    <div class="modal" id="invoice-modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h3 class="modal-title" id="modal-title">Create New Invoice</h3>
-                <button class="close-modal">&times;</button>
-            </div>
-            <div class="modal-body">
-                <form id="invoice-form">
-                    <input type="hidden" name="id" id="invoice-id">
-                    <input type="hidden" name="created_at" id="invoice-created-at">
-                    <div class="form-grid">
-                        <div class="form-group">
-                            <label class="form-label">Patient Name *</label>
-                            <input type="text" class="form-control" name="patient_name" required>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">Age *</label>
-                            <input type="number" class="form-control" name="age" min="0" max="150" required>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">Gender *</label>
-                            <select class="form-control" name="gender" required>
-                                <option value="">Select</option>
-                                <option value="Male">Male</option>
-                                <option value="Female">Female</option>
-                                <option value="Other">Other</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">Phone *</label>
-                            <input type="tel" class="form-control" name="phone" required>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">Weight (kg)</label>
-                            <input type="number" step="0.1" class="form-control" name="weight">
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Symptoms (comma separated)</label>
-                        <div class="list-editor">
-                            <div class="list-header">
-                                <input type="text" class="form-control" id="symptom-input" placeholder="e.g., Fever, Cough">
-                                <button type="button" class="btn btn-outline" id="add-symptom">Add</button>
-                            </div>
-                            <div class="list-items" id="symptoms-list"></div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Medicines Prescribed</label>
-                        <div class="list-editor">
-                            <div class="list-header">
-                                <button type="button" class="btn btn-outline" id="add-medicine-btn">+ Add Medicine</button>
-                            </div>
-                            <div class="list-items" id="medicines-list"></div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Diagnoses (comma separated)</label>
-                        <input type="text" class="form-control" name="diagnoses" placeholder="e.g., Viral Fever, Anemia">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">Services & Charges</label>
-                        <div class="list-editor">
-                            <div class="list-header">
-                                <button type="button" class="btn btn-outline" id="add-service-btn">+ Add Service</button>
-                            </div>
-                            <div class="list-items" id="services-list"></div>
-                        </div>
-                    </div>
-                    <div class="form-grid">
-                        <div class="form-group">
-                            <label class="form-label">Discount (%)</label>
-                            <input type="number" step="0.1" class="form-control" name="discount_percent" value="0">
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label">Tax (%)</label>
-                            <input type="number" step="0.1" class="form-control" name="tax_percent" value="5">
-                        </div>
-                    </div>
-                    <div class="btn-group">
-                        <button type="submit" class="btn btn-primary" id="save-invoice-btn">
-                            <i class="material-icons">save</i> Save Invoice
-                        </button>
-                        <button type="button" class="btn btn-outline close-modal-btn">
-                            <i class="material-icons">close</i> Cancel
-                        </button>
-                    </div>
-                </form>
-            </div>
-        </div>
-    </div>
-    <!-- VIEW INVOICE MODAL -->
-    <div class="modal" id="view-invoice-modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h3 class="modal-title">Invoice Details</h3>
-                <button class="close-modal">&times;</button>
-            </div>
-            <div class="modal-body" id="invoice-details">
-                <!-- populated by JS -->
-            </div>
-        </div>
-    </div>
-    <!-- VIEW PATIENT MODAL -->
-    <div class="modal" id="view-patient-modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h3 class="modal-title">Patient History</h3>
-                <button class="close-modal">&times;</button>
-            </div>
-            <div class="modal-body" id="patient-details">
-                <!-- populated by JS -->
-            </div>
-        </div>
-    </div>
-    <!-- SHARE LINK MODAL -->
-    <div class="modal" id="share-modal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h3 class="modal-title">Share Invoice</h3>
-                <button class="close-modal">&times;</button>
-            </div>
-            <div class="modal-body">
-                <p>Share this secure link with the patient:</p>
-                <div class="form-group" style="margin-top:15px;">
-                    <input type="text" class="form-control" id="share-link" readonly>
-                </div>
-                <div class="btn-group" style="margin-top:15px;">
-                    <button class="btn btn-primary" id="copy-link-btn">
-                        <i class="material-icons">content_copy</i> Copy Link
-                    </button>
-                    <button class="btn btn-outline close-modal-btn">
-                        <i class="material-icons">close</i> Close
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
-    <!-- INSIGHTS SECTION -->
-    <div class="section" id="insights-section" style="display:none;">
-        <div class="section-header">
-            <span>7-Day Insights</span>
-        </div>
-        <div class="section-body">
-            <div class="form-grid">
-                <div class="stat-card">
-                    <div class="stat-title">Revenue (Last 7 Days)</div>
-                    <div class="stat-value" id="revenue-7d">₹0.00</div>
-                </div>
-                <div class="stat-card success">
-                    <div class="stat-title">Top Symptoms</div>
-                    <div class="stat-value" id="top-symptoms">—</div>
-                    <div class="stat-change">Most frequent</div>
-                </div>
-                <div class="stat-card danger">
-                    <div class="stat-title">Critical Patients</div>
-                    <div class="stat-value" id="critical-patients">0</div>
-                    <div class="stat-change">Requires urgent follow-up</div>
-                </div>
-            </div>
-            <h3 style="margin:25px 0 15px; font-weight:600;">Top 5 Critical Patients (Last 7 Days)</h3>
-            <div class="table-responsive">
-                <table id="critical-table">
-                    <thead>
-                        <tr>
-                            <th>Patient</th>
-                            <th>Symptoms</th>
-                            <th>Diagnoses</th>
-                            <th>Date</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <!-- populated by JS -->
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-    <!-- HISTORY SECTION -->
-    <div class="section" id="history-section" style="display:none;">
-        <div class="section-header">
-            <span>Invoice History</span>
-        </div>
-        <div class="section-body">
-            <div class="search-box">
-                <select class="form-control" id="search-by">
-                    <option value="name">Search by Name</option>
-                    <option value="phone">Search by Phone</option>
-                </select>
-                <input type="text" class="search-input" id="search-input" placeholder="Enter name or phone...">
-                <button class="btn btn-primary" id="search-btn">
-                    <i class="material-icons">search</i> Search
-                </button>
-                <button class="btn btn-outline" id="clear-search">
-                    <i class="material-icons">refresh</i> Clear
-                </button>
-            </div>
-            <div class="table-responsive">
-                <table id="history-table">
-                    <thead>
-                        <tr>
-                            <th>Patient</th>
-                            <th>Phone</th>
-                            <th>Date</th>
-                            <th>Amount</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <!-- populated by JS -->
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-</div>
-<script>
-// Global state
-let symptomsList = [];
-let medicinesList = [];
-let servicesList = [];
-let currentInvoiceId = null;
-let isEditing = false;
-// DOM Elements
-const modals = {
-    invoice: document.getElementById('invoice-modal'),
-    view: document.getElementById('view-invoice-modal'),
-    patient: document.getElementById('view-patient-modal'),
-    share: document.getElementById('share-modal')
-};
-// Utility
-function closeModal(modal) {
-    modal.style.display = 'none';
-}
-function openModal(modal) {
-    modal.style.display = 'flex';
-}
-function showToast(message, type = 'success') {
-    let toast = document.getElementById('toast');
-    if (!toast) {
-        toast = document.createElement('div');
-        toast.id = 'toast';
-        toast.style.cssText = `
-            position:fixed; top:20px; right:20px; padding:12px 20px; border-radius:6px;
-            color:white; font-weight:500; box-shadow:0 3px 10px rgba(0,0,0,0.2);
-            z-index:9999; transform:translateX(200%); transition:transform 0.3s;
-        `;
-        document.body.appendChild(toast);
-    }
-    toast.textContent = message;
-    toast.style.background = type === 'error' ? '#e53935' : '#43a047';
-    toast.style.transform = 'translateX(0)';
-    setTimeout(() => { toast.style.transform = 'translateX(200%)'; }, 3000);
-}
-// Data helpers
-function formatDate(dateStr) {
-    if (!dateStr) return '—';
-    const d = new Date(dateStr);
-    return isNaN(d.getTime()) ? 'Invalid' : d.toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric'
-    });
-}
-function formatCurrency(amount) {
-    if (typeof amount !== 'number' || isNaN(amount)) return '₹0.00';
-    return '₹' + amount.toFixed(2).replace(/\d(?=(\d{3})+\.)/g, '$&,');
-}
-// API Requests
-async function apiRequest(action, data = {}) {
-    const formData = new FormData();
-    formData.append('action', action);
-    Object.keys(data).forEach(key => formData.append(key, data[key]));
-    try {
-        const res = await fetch('', { method: 'POST', body: formData });
-        return await res.json();
-    } catch (e) {
-        return { error: 'Network error' };
-    }
-}
-// Initialize
-document.addEventListener('DOMContentLoaded', async () => {
-    await loadStats();
-    await loadRecentInvoices();
-    // Nav
-    document.querySelectorAll('.nav-item').forEach(item => {
-        item.addEventListener('click', async () => {
-            document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
-            item.classList.add('active');
-            const target = item.dataset.target;
-            document.getElementById('dashboard-section').style.display = target === 'dashboard' ? 'block' : 'none';
-            document.getElementById('history-section').style.display = target === 'history' ? 'block' : 'none';
-            document.getElementById('insights-section').style.display = target === 'insights' ? 'block' : 'none';
-            
-            if (target === 'history') {
-                await loadHistory();
-            } else if (target === 'create-invoice') {
-                resetForm();
-                openModal(modals.invoice);
-            }
-        });
-    });
-    // Buttons
-    document.getElementById('new-invoice-btn').addEventListener('click', () => {
-        resetForm();
-        openModal(modals.invoice);
-    });
-    document.getElementById('view-all-history').addEventListener('click', () => {
-        document.querySelectorAll('.nav-item[data-target="history"]')[0].click();
-    });
-    // Modal close
-    document.querySelectorAll('.close-modal, .close-modal-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            closeModal(btn.closest('.modal'));
-        });
-    });
-    // Form handling
-    document.getElementById('invoice-form').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const formData = new FormData(e.target);
-        const data = Object.fromEntries(formData);
-        data.symptoms = symptomsList.join(',');
-        data.medicines = JSON.stringify(medicinesList);
-        data.services = JSON.stringify(servicesList);
 
-        const action = isEditing ? 'update_invoice' : 'create_invoice';
-        const res = await apiRequest(action, data);
-        if (res.success) {
-            showToast(isEditing ? 'Invoice updated successfully!' : 'Invoice created successfully!');
-            closeModal(modals.invoice);
-            resetForm();
-            await loadStats();
-            await loadRecentInvoices();
-            if (document.getElementById('history-section').style.display === 'block') {
-                await loadHistory();
-            }
-        } else {
-            showToast('Error: ' + (res.error || 'Unknown'), 'error');
-        }
-    });
-    // Symptom input
-    document.getElementById('add-symptom').addEventListener('click', () => {
-        const input = document.getElementById('symptom-input');
-        const symptom = input.value.trim();
-        if (symptom && !symptomsList.includes(symptom)) {
-            symptomsList.push(symptom);
-            renderSymptomsList();
-            input.value = '';
-        }
-    });
-    document.getElementById('symptom-input').addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            document.getElementById('add-symptom').click();
-        }
-    });
-    // Medicine & Service add
-    document.getElementById('add-medicine-btn').addEventListener('click', () => {
-        medicinesList.push({ name: '', quantity: 1, food: 'after', timing: 'morning' }); // no price
-        renderMedicinesList();
-    });
-    document.getElementById('add-service-btn').addEventListener('click', () => {
-        servicesList.push({ name: '', quantity: 1, price: 0 });
-        renderServicesList();
-    });
-    // Search
-    document.getElementById('search-btn').addEventListener('click', loadHistory);
-    document.getElementById('clear-search').addEventListener('click', () => {
-        document.getElementById('search-input').value = '';
-        loadHistory();
-    });
-    document.getElementById('search-input').addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') loadHistory();
-    });
-    // Copy link
-    document.getElementById('copy-link-btn').addEventListener('click', () => {
-        const link = document.getElementById('share-link');
-        link.select();
-        document.execCommand('copy');
-        showToast('Link copied to clipboard!');
-    });
-});
-// Reset form
-function resetForm() {
-    isEditing = false;
-    document.getElementById('invoice-id').value = '';
-    document.getElementById('invoice-created-at').value = '';
-    document.getElementById('modal-title').textContent = 'Create New Invoice';
-    document.getElementById('save-invoice-btn').innerHTML = '<i class="material-icons">save</i> Save Invoice';
 
-    symptomsList = [];
-    medicinesList = [];
-    servicesList = [];
-    document.getElementById('invoice-form').reset();
-    renderSymptomsList();
-    renderMedicinesList();
-    renderServicesList();
-}
-// Edit Invoice
-async function editInvoice(id) {
-    const inv = await apiRequest('get_invoice', { id });
-    if (!inv || !inv.id) return showToast('Invoice not found', 'error');
-    
-    // Populate form
-    document.getElementById('invoice-id').value = inv.id;
-    document.getElementById('invoice-created-at').value = inv.created_at;
-    document.querySelector('input[name="patient_name"]').value = inv.patient_name;
-    document.querySelector('input[name="age"]').value = inv.age;
-    document.querySelector('select[name="gender"]').value = inv.gender;
-    document.querySelector('input[name="phone"]').value = inv.phone;
-    document.querySelector('input[name="weight"]').value = inv.weight;
-    document.querySelector('input[name="diagnoses"]').value = (inv.diagnoses || []).join(', ');
+<?php if ($publicInvoice && $doctorDetails): ?>
+    <div class="max-w-3xl mx-auto p-8 bg-white min-h-screen print-area">
+        <div class="flex justify-between items-start border-b-2 border-black pb-6 mb-6">
+            <div>
+                <h1 class="text-4xl font-bold tracking-tighter">INVOICE</h1>
+                <p class="text-gray-500 mt-1">#<?= $publicInvoice['id'] ?></p>
+                <p class="text-sm text-gray-500"><?= $publicInvoice['date'] ?></p>
+            </div>
+            <div class="text-right">
+                <h2 class="text-xl font-bold uppercase"><?= htmlspecialchars($doctorDetails['name']) ?></h2>
+                <p><?= htmlspecialchars($doctorDetails['email']) ?></p>
+                <p><?= htmlspecialchars($doctorDetails['phone']) ?></p>
+                <p class="text-sm w-48 ml-auto"><?= htmlspecialchars($doctorDetails['address']) ?></p>
+            </div>
+        </div>
 
-    // Lists
-    symptomsList = inv.symptoms || [];
-    medicinesList = inv.medicines.map(m => ({
-        name: m.name,
-        quantity: m.quantity,
-        food: m.food || 'after',
-        timing: m.timing || 'morning'
-        // price omitted intentionally
-    })) || [];
-    servicesList = inv.services || [];
-    
-    renderSymptomsList();
-    renderMedicinesList();
-    renderServicesList();
-    
-    document.querySelector('input[name="discount_percent"]').value = inv.discount_percent;
-    document.querySelector('input[name="tax_percent"]').value = inv.tax_percent;
+        <div class="grid grid-cols-2 gap-4 mb-8 text-sm bg-gray-50 p-4 rounded">
+            <div>
+                <span class="block text-gray-500 text-xs uppercase font-bold">Patient Name</span>
+                <span class="font-medium text-lg"><?= htmlspecialchars($publicInvoice['patient']['name']) ?></span>
+            </div>
+            <div class="text-right">
+                <span class="block text-gray-500 text-xs uppercase font-bold">Details</span>
+                <span><?= $publicInvoice['patient']['age'] ?> Y / <?= $publicInvoice['patient']['gender'] ?> / <?= $publicInvoice['patient']['weight'] ?>kg</span>
+                <br>
+                <span><?= htmlspecialchars($publicInvoice['patient']['phone']) ?></span>
+            </div>
+        </div>
 
-    // Switch mode
-    isEditing = true;
-    document.getElementById('modal-title').textContent = 'Edit Invoice';
-    document.getElementById('save-invoice-btn').innerHTML = '<i class="material-icons">edit</i> Update Invoice';
+        <?php if(!empty($publicInvoice['diagnosis'])): ?>
+        <div class="mb-6">
+            <h3 class="font-bold border-b border-gray-300 mb-2 pb-1">Diagnosis</h3>
+            <div class="flex flex-wrap gap-2">
+                <?php foreach($publicInvoice['diagnosis'] as $d): ?>
+                    <span class="bg-gray-100 px-2 py-1 rounded text-sm"><?= htmlspecialchars($d['name']) ?></span>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <?php endif; ?>
 
-    openModal(modals.invoice);
-}
-// Render lists
-function renderSymptomsList() {
-    const container = document.getElementById('symptoms-list');
-    container.innerHTML = symptomsList.map((s, i) => `
-        <div class="list-item">
-            <span>${s}</span>
-            <div class="list-actions">
-                <button onclick="removeSymptom(${i})">×</button>
-            </div>
-        </div>
-    `).join('');
-}
-function removeSymptom(index) {
-    symptomsList.splice(index, 1);
-    renderSymptomsList();
-}
-function renderMedicinesList() {
-    const container = document.getElementById('medicines-list');
-    container.innerHTML = medicinesList.map((m, i) => `
-        <div class="list-item">
-            <div style="flex:1; min-width:0;">
-                <div><strong>Name:</strong> 
-                    <input type="text" value="${m.name}" onchange="updateMedicine(${i}, 'name', this.value)" class="form-control">
-                </div>
-                <div style="display:flex; gap:10px; margin-top:8px; flex-wrap:wrap;">
-                    <div><strong>Qty:</strong> 
-                        <input type="number" value="${m.quantity}" min="1" onchange="updateMedicine(${i}, 'quantity', this.value)" class="form-control">
-                    </div>
-                    <!-- No price input -->
-                </div>
-                <div style="display:flex; gap:10px; margin-top:8px; flex-wrap:wrap;">
-                    <div>
-                        <strong>Food:</strong>
-                        <select class="form-control" onchange="updateMedicine(${i}, 'food', this.value)">
-                            <option value="before" ${m.food === 'before' ? 'selected' : ''}>Before Food</option>
-                            <option value="after" ${m.food === 'after' ? 'selected' : ''}>After Food</option>
-                        </select>
-                    </div>
-                    <div>
-                        <strong>Time:</strong>
-                        <select class="form-control" onchange="updateMedicine(${i}, 'timing', this.value)">
-                            <option value="morning" ${m.timing === 'morning' ? 'selected' : ''}>Morning</option>
-                            <option value="afternoon" ${m.timing === 'afternoon' ? 'selected' : ''}>Afternoon</option>
-                            <option value="evening" ${m.timing === 'evening' ? 'selected' : ''}>Evening</option>
-                            <option value="night" ${m.timing === 'night' ? 'selected' : ''}>Night</option>
-                        </select>
-                    </div>
-                </div>
-            </div>
-            <div class="list-actions">
-                <button onclick="removeMedicine(${i})">×</button>
-            </div>
-        </div>
-    `).join('');
-}
-function updateMedicine(index, field, value) {
-    medicinesList[index][field] = field === 'quantity' ? parseInt(value) : value;
-}
-function removeMedicine(index) {
-    medicinesList.splice(index, 1);
-    renderMedicinesList();
-}
-function renderServicesList() {
-    const container = document.getElementById('services-list');
-    container.innerHTML = servicesList.map((s, i) => `
-        <div class="list-item">
-            <div style="flex:1; min-width:0;">
-                <div><strong>Service:</strong> 
-                    <input type="text" value="${s.name}" onchange="updateService(${i}, 'name', this.value)" class="form-control">
-                </div>
-                <div style="display:flex; gap:10px; margin-top:8px; flex-wrap:wrap;">
-                    <div><strong>Qty:</strong> 
-                        <input type="number" value="${s.quantity}" min="1" onchange="updateService(${i}, 'quantity', this.value)" class="form-control">
-                    </div>
-                    <div><strong>₹:</strong> 
-                        <input type="number" step="0.01" value="${s.price}" onchange="updateService(${i}, 'price', this.value)" class="form-control">
-                    </div>
-                </div>
-            </div>
-            <div class="list-actions">
-                <button onclick="removeService(${i})">×</button>
-            </div>
-        </div>
-    `).join('');
-}
-function updateService(index, field, value) {
-    servicesList[index][field] = field === 'quantity' ? parseInt(value) : parseFloat(value);
-}
-function removeService(index) {
-    servicesList.splice(index, 1);
-    renderServicesList();
-}
-// Load stats & invoices
-async function loadStats() {
-    const invoices = await apiRequest('search_invoices', { term: '' });
-    const now = new Date();
-    const cutoff = new Date(now);
-    cutoff.setDate(now.getDate() - 7);
-    cutoff.setHours(0, 0, 0, 0);
-    const recentInvoices = invoices.filter(inv => {
-        const invDate = new Date(inv.created_at);
-        return !isNaN(invDate) && invDate >= cutoff;
-    });
-    const revenue7d = recentInvoices.reduce((sum, inv) => sum + (parseFloat(inv.grand_total) || 0), 0);
-    const symptomCount = {};
-    recentInvoices.forEach(inv => {
-        (inv.symptoms || []).forEach(s => {
-            const key = s.trim().toLowerCase();
-            symptomCount[key] = (symptomCount[key] || 0) + 1;
-        });
-    });
-    const topSymptoms = Object.entries(symptomCount)
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 3)
-        .map(([s]) => s.charAt(0).toUpperCase() + s.slice(1))
-        .join(', ') || '—';
-    const criticalKeywords = ['breathing', 'chest pain', 'seizure', 'unconscious', 'bleeding', 'stroke', 'fainting'];
-    const criticalList = recentInvoices.filter(inv =>
-        (inv.symptoms || []).some(s => 
-            criticalKeywords.some(kw => s.toLowerCase().includes(kw))
-        )
-    ).slice(0, 5);
-    document.getElementById('revenue-7d').textContent = formatCurrency(revenue7d);
-    document.getElementById('top-symptoms').textContent = topSymptoms;
-    document.getElementById('critical-patients').textContent = criticalList.length;
-    const tbody = document.querySelector('#critical-table tbody');
-    tbody.innerHTML = criticalList.length ? criticalList.map(inv => `
-        <tr>
-            <td><strong>${inv.patient_name}</strong></td>
-            <td>${(inv.symptoms || []).slice(0,2).join(', ')}${(inv.symptoms || []).length > 2 ? ' +more' : ''}</td>
-            <td>${(inv.diagnoses || []).slice(0,1).join(', ') || '—'}</td>
-            <td>${formatDate(inv.created_at)}</td>
-        </tr>
-    `).join('') : '<tr><td colspan="4" style="text-align:center;padding:15px;">No critical cases in last 7 days</td></tr>';
-    const statsHtml = `
-        <div class="stat-card">
-            <div class="stat-title">Total Invoices</div>
-            <div class="stat-value">${invoices.length}</div>
-        </div>
-        <div class="stat-card success">
-            <div class="stat-title">Total Patients</div>
-            <div class="stat-value">${new Set(invoices.map(i => i.phone)).size}</div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-title">Last 7 Days Revenue</div>
-            <div class="stat-value">${formatCurrency(revenue7d)}</div>
-        </div>
-    `;
-    document.getElementById('stats-cards').innerHTML = statsHtml;
-}
-async function loadRecentInvoices() {
-    const invoices = await apiRequest('search_invoices', { term: '' });
-    const recent = invoices.slice(0, 5);
-    const tbody = document.querySelector('#recent-invoices-table tbody');
-    tbody.innerHTML = recent.length ? recent.map(inv => `
-        <tr>
-            <td><strong>${inv.patient_name}</strong><br><small>${inv.age} • ${inv.gender}</small></td>
-            <td>${formatDate(inv.created_at)}</td>
-            <td>${formatCurrency(inv.grand_total)}</td>
-            <td><span class="tag tag-primary">Completed</span></td>
-            <td>
-                <button class="btn btn-outline btn-sm" onclick="viewInvoice('${inv.id}')">
-                    <i class="material-icons">visibility</i>
-                </button>
-                <button class="btn btn-outline btn-sm" onclick="shareInvoice('${inv.id}')">
-                    <i class="material-icons">share</i>
-                </button>
-            </td>
-        </tr>
-    `).join('') : `
-        <tr>
-            <td colspan="5" style="text-align:center;padding:20px;">
-                No invoices yet. Click <strong>New Invoice</strong> to start.
-            </td>
-        </tr>
-    `;
-}
-async function loadHistory() {
-    const term = document.getElementById('search-input').value.trim();
-    const by = document.getElementById('search-by').value;
-    const invoices = await apiRequest('search_invoices', { term, by });
-    const tbody = document.querySelector('#history-table tbody');
-    tbody.innerHTML = invoices.length ? invoices.map(inv => `
-        <tr>
-            <td><strong>${inv.patient_name}</strong><br><small>${inv.phone}</small></td>
-            <td>${inv.phone}</td>
-            <td>${formatDate(inv.created_at)}</td>
-            <td>${formatCurrency(inv.grand_total)}</td>
-            <td>
-                <button class="btn btn-outline btn-sm" onclick="viewInvoice('${inv.id}')">
-                    <i class="material-icons">visibility</i>
-                </button>
-                <button class="btn btn-outline btn-sm" onclick="editInvoice('${inv.id}')">
-                    <i class="material-icons">edit</i>
-                </button>
-                <button class="btn btn-outline btn-sm" onclick="viewPatientHistory('${inv.phone}')">
-                    <i class="material-icons">history</i>
-                </button>
-                <button class="btn btn-danger btn-sm" onclick="deleteInvoice('${inv.id}')">
-                    <i class="material-icons">delete</i>
-                </button>
-            </td>
-        </tr>
-    `).join('') : `
-        <tr>
-            <td colspan="5" style="text-align:center;padding:20px;">
-                ${term ? 'No matching invoices' : 'No invoices yet'}
-            </td>
-        </tr>
-    `;
-}
-// Actions
-async function viewInvoice(id) {
-    const inv = await apiRequest('get_invoice', { id });
-    if (!inv || !inv.id) return showToast('Invoice not found', 'error');
-    currentInvoiceId = id;
-    let html = `
-        <div class="section">
-            <div class="section-header">Patient Information</div>
-            <div class="form-grid">
-                <div><strong>Name:</strong> ${inv.patient_name}</div>
-                <div><strong>Age/Gender:</strong> ${inv.age} / ${inv.gender}</div>
-                <div><strong>Phone:</strong> ${inv.phone}</div>
-                <div><strong>Weight:</strong> ${inv.weight} kg</div>
-            </div>
-        </div>
-    `;
-    if ((inv.symptoms || []).length) {
-        html += `
-        <div class="section">
-            <div class="section-header">Symptoms</div>
-            <ul style="padding-left:20px;">
-                ${(inv.symptoms || []).map(s => `<li>${s}</li>`).join('')}
-            </ul>
-        </div>
-        `;
-    }
-    if ((inv.diagnoses || []).length) {
-        html += `
-        <div class="section">
-            <div class="section-header">Diagnoses</div>
-            <ul style="padding-left:20px;">
-                ${(inv.diagnoses || []).map(d => `<li>${d}</li>`).join('')}
-            </ul>
-        </div>
-        `;
-    }
-    if ((inv.medicines || []).length) {
-        html += `
-        <div class="section">
-            <div class="section-header">Medicines</div>
-            <table class="table">
-                <thead><tr><th>Name</th><th>Qty</th><th>When</th><th>Timing</th></tr></thead>
+        <div class="mb-6">
+            <h3 class="font-bold border-b border-gray-300 mb-2 pb-1">Medicines</h3>
+            <table class="w-full text-sm text-left">
+                <thead><tr class="text-gray-500"><th class="pb-2">Medicine</th><th class="pb-2">Dosage</th><th class="pb-2">Timing</th><th class="pb-2">Duration</th></tr></thead>
                 <tbody>
-                    ${(inv.medicines || []).map(m => `
-                    <tr>
-                        <td>${m.name}</td>
-                        <td>${m.quantity}</td>
-                        <td>${m.food || '—'}</td>
-                        <td>${m.timing || '—'}</td>
+                <?php foreach($publicInvoice['medicines'] as $m): ?>
+                    <tr class="border-b border-gray-100">
+                        <td class="py-2 font-medium"><?= htmlspecialchars($m['name']) ?></td>
+                        <td class="py-2"><?= htmlspecialchars($m['quantity']) ?></td>
+                        <td class="py-2"><?= htmlspecialchars($m['when']) ?> (<?= htmlspecialchars($m['time']) ?>)</td>
+                        <td class="py-2"><?= htmlspecialchars($m['days']) ?> Days</td>
                     </tr>
-                    `).join('')}
+                <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
-        `;
-    }
-    html += `
-        <div class="section">
-            <div class="section-header">Billing</div>
-            <table class="table">
-                <thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
+
+        <div class="mb-6">
+            <h3 class="font-bold border-b border-gray-300 mb-2 pb-1">Services</h3>
+            <table class="w-full text-sm text-left">
+                <thead><tr class="text-gray-500"><th class="pb-2">Service</th><th class="pb-2 text-right">Cost</th></tr></thead>
                 <tbody>
-    `;
-    (inv.services || []).forEach(s => {
-        const price = parseFloat(s.price) || 0;
-        const qty = parseInt(s.quantity) || 1;
-        html += `
-            <tr>
-                <td>${s.name}</td>
-                <td>${qty}</td>
-                <td>${formatCurrency(price)}</td>
-                <td>${formatCurrency(price * qty)}</td>
-            </tr>
-        `;
-    });
-    html += `
-                <tr style="font-weight:bold;">
-                    <td colspan="3">Subtotal</td>
-                    <td>${formatCurrency(inv.subtotal)}</td>
-                </tr>
-                <tr>
-                    <td colspan="3">Discount (${inv.discount_percent}%)</td>
-                    <td>-${formatCurrency(inv.discount_amount)}</td>
-                </tr>
-                <tr>
-                    <td colspan="3">Tax (${inv.tax_percent}%)</td>
-                    <td>+${formatCurrency(inv.tax_amount)}</td>
-                </tr>
-                <tr style="background:#f0f7ff;font-weight:bold;">
-                    <td colspan="3">Grand Total</td>
-                    <td>${formatCurrency(inv.grand_total)}</td>
-                </tr>
-            </tbody>
-        </table>
-    `;
-    html += `
-        <div class="btn-group">
-            <button class="btn btn-primary" onclick="shareInvoice('${id}')">
-                <i class="material-icons">share</i> Share with Patient
-            </button>
-            <button class="btn btn-outline" onclick="editInvoice('${id}')">
-                <i class="material-icons">edit</i> Edit Invoice
-            </button>
-            <button class="btn btn-outline close-modal-btn">
-                <i class="material-icons">close</i> Close
-            </button>
+                <?php $subtotal = 0; foreach($publicInvoice['services'] as $s): $subtotal += ($s['cost']*$s['qty']); ?>
+                    <tr class="border-b border-gray-100">
+                        <td class="py-2"><?= htmlspecialchars($s['name']) ?> <span class="text-xs text-gray-400">x<?= $s['qty'] ?></span></td>
+                        <td class="py-2 text-right"><?= number_format($s['cost']*$s['qty'], 2) ?></td>
+                    </tr>
+                <?php endforeach; ?>
+                </tbody>
+            </table>
         </div>
-    `;
-    document.getElementById('invoice-details').innerHTML = html;
-    openModal(modals.view);
-}
-async function viewPatientHistory(phone) {
-    const allInvoices = await apiRequest('search_invoices', { term: phone, by: 'phone' });
-    if (!allInvoices.length) return showToast('Patient not found', 'error');
-    const patient = allInvoices[0];
-    let html = `
-        <div class="section">
-            <div class="section-header">Patient Profile</div>
-            <div class="form-grid">
-                <div><strong>Name:</strong> ${patient.patient_name}</div>
-                <div><strong>Phone:</strong> ${patient.phone}</div>
-                <div><strong>Age/Gender:</strong> ${patient.age} / ${patient.gender}</div>
-                <div><strong>Total Visits:</strong> ${allInvoices.length}</div>
-                <div><strong>Last Visit:</strong> ${formatDate(allInvoices[0].created_at)}</div>
+
+        <div class="flex justify-end border-t-2 border-black pt-4">
+            <div class="w-64">
+                <div class="flex justify-between mb-1"><span>Subtotal</span> <span><?= number_format($subtotal, 2) ?></span></div>
+                <?php if($publicInvoice['financials']['gst_enabled']): ?>
+                    <div class="flex justify-between mb-1 text-sm text-gray-600"><span>GST (<?= $publicInvoice['financials']['gst_percent'] ?>%)</span> <span>+</span></div>
+                <?php endif; ?>
+                <?php if($publicInvoice['financials']['discount_enabled']): ?>
+                    <div class="flex justify-between mb-1 text-sm text-gray-600"><span>Discount (<?= $publicInvoice['financials']['discount_percent'] ?>%)</span> <span>-</span></div>
+                <?php endif; ?>
+                <div class="flex justify-between font-bold text-xl mt-2 pt-2 border-t border-gray-200">
+                    <span>Total</span> <span><?= number_format($publicInvoice['financials']['total'], 2) ?></span>
+                </div>
             </div>
         </div>
-    `;
-    const symptomsAll = allInvoices.flatMap(inv => inv.symptoms || []);
-    const symptomFreq = {};
-    symptomsAll.forEach(s => {
-        const key = s.trim().toLowerCase();
-        symptomFreq[key] = (symptomFreq[key] || 0) + 1;
-    });
-    const recurring = Object.entries(symptomFreq)
-        .filter(([s, count]) => count > 1)
-        .map(([s]) => s.charAt(0).toUpperCase() + s.slice(1));
-    html += `
-        <div class="section">
-            <div class="section-header">Predictions & Insights</div>
-            <div style="background:#f0f7ff; padding:15px; border-radius:6px;">
-                <h4 style="margin-top:0;">🔔 Follow-up Recommended</h4>
-                <p>Based on recurring symptoms: <strong>${recurring.length ? recurring.join(', ') : 'None'}</strong></p>
-                <h4 style="margin-top:15px;">⚠️ Condition Probability</h4>
-                <p style="margin-bottom:0;">
-                    ${recurring.some(s => /fever/i.test(s)) ? '• High chance of recurring infection<br>' : ''}
-                    ${recurring.some(s => /cough|cold/i.test(s)) ? '• Possible chronic respiratory issue<br>' : ''}
-                    ${recurring.some(s => /headache|dizziness/i.test(s)) ? '• May indicate stress or vision issues<br>' : ''}
-                    ${recurring.length === 0 ? '• No recurring patterns detected' : ''}
-                </p>
+        <div class="mt-12 text-center text-xs text-gray-400 no-print">
+            <button onclick="window.print()" class="bg-black text-white px-6 py-2 rounded hover:bg-gray-800">Print Invoice</button>
+            <a href="doctor3.php" class="block mt-2 underline">Go to Home</a>
+        </div>
+    </div>
+    </body></html>
+<?php exit; endif; ?>
+
+
+<?php if (!isset($_SESSION['user_id'])): ?>
+    <div class="min-h-screen flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-md p-8 rounded-xl shadow-2xl border">
+            <h1 class="text-3xl font-bold mb-6 text-center">Doctor Portal</h1>
+            <?php if($error): ?><div class="bg-red-50 text-red-600 p-3 rounded mb-4 text-sm text-center"><?= $error ?></div><?php endif; ?>
+            <div class="flex mb-6 border-b">
+                <button onclick="toggleAuth('login')" id="tab-login" class="w-1/2 pb-2 border-b-2 border-black font-medium">Login</button>
+                <button onclick="toggleAuth('register')" id="tab-register" class="w-1/2 pb-2 text-gray-400">Register</button>
             </div>
+            <form id="form-login" method="POST" class="space-y-4">
+                <input type="hidden" name="action" value="login">
+                <input type="email" name="email" placeholder="Email" required class="w-full p-3 border rounded">
+                <input type="password" name="password" placeholder="Password" required class="w-full p-3 border rounded">
+                <button class="w-full bg-black text-white py-3 rounded">Login</button>
+            </form>
+            <form id="form-register" method="POST" class="hidden space-y-3">
+                <input type="hidden" name="action" value="register">
+                <input type="text" name="name" placeholder="Full Name" required class="w-full p-3 border rounded">
+                <input type="email" name="email" placeholder="Email" required class="w-full p-3 border rounded">
+                <input type="tel" name="phone" placeholder="Phone (10+ digits)" required class="w-full p-3 border rounded">
+                <input type="text" name="address" placeholder="Address" required class="w-full p-3 border rounded">
+                <input type="password" name="password" placeholder="Password (>5 chars)" required class="w-full p-3 border rounded">
+                <button class="w-full bg-black text-white py-3 rounded">Register</button>
+            </form>
         </div>
-    `;
-    if (allInvoices.length > 1) {
-        html += `
-            <div class="section">
-                <div class="section-header">Visit History (${allInvoices.length})</div>
-                <table class="table">
-                    <thead><tr><th>Date</th><th>Symptoms</th><th>Diagnoses</th><th>Amount</th></tr></thead>
-                    <tbody>
-        `;
-        allInvoices.forEach(inv => {
-            html += `
-                <tr>
-                    <td>${formatDate(inv.created_at)}</td>
-                    <td>${(inv.symptoms || []).slice(0,2).join(', ')}${(inv.symptoms || []).length > 2 ? ' +more' : ''}</td>
-                    <td>${(inv.diagnoses || []).slice(0,1).join(', ') || '—'}</td>
-                    <td>${formatCurrency(inv.grand_total)}</td>
-                </tr>
-            `;
-        });
-        html += '</tbody></table></div>';
-    }
-    html += `
-        <div class="btn-group">
-            <button class="btn btn-outline close-modal-btn">
-                <i class="material-icons">close</i> Close
-            </button>
-        </div>
-    `;
-    document.getElementById('patient-details').innerHTML = html;
-    openModal(modals.patient);
-}
-async function shareInvoice(id) {
-    const res = await apiRequest('create_public_link', { id });
-    if (res.success) {
-        document.getElementById('share-link').value = window.location.origin + window.location.pathname + res.link;
-        openModal(modals.share);
-    } else {
-        showToast('Error: ' + (res.error || 'Failed to create link'), 'error');
-    }
-}
-async function deleteInvoice(id) {
-    if (!confirm('Are you sure you want to delete this invoice?')) return;
-    const res = await apiRequest('delete_invoice', { id });
-    if (res.success) {
-        showToast('Invoice deleted');
-        await loadStats();
-        await loadRecentInvoices();
-        if (document.getElementById('history-section').style.display === 'block') {
-            await loadHistory();
+    </div>
+    <script>
+        function toggleAuth(type) {
+            document.getElementById('form-login').classList.toggle('hidden', type !== 'login');
+            document.getElementById('form-register').classList.toggle('hidden', type !== 'register');
+            document.getElementById('tab-login').className = type === 'login' ? 'w-1/2 pb-2 border-b-2 border-black font-medium' : 'w-1/2 pb-2 text-gray-400';
+            document.getElementById('tab-register').className = type === 'register' ? 'w-1/2 pb-2 border-b-2 border-black font-medium' : 'w-1/2 pb-2 text-gray-400';
         }
-    } else {
-        showToast('Error deleting invoice', 'error');
-    }
-}
-</script>
+    </script>
+<?php else: ?>
+    <div class="flex flex-col md:flex-row min-h-screen bg-gray-50">
+        <aside class="hidden md:flex flex-col w-64 bg-white border-r h-screen sticky top-0">
+            <div class="p-6 border-b"><h2 class="text-xl font-bold">Medipharma</h2></div>
+            <nav class="p-4 space-y-2">
+                <a href="?view=dashboard" class="sidebar-link block p-3 rounded hover:bg-gray-100 <?= (!isset($_GET['view']) || $_GET['view']=='dashboard')?'active':'' ?>"><i class="ri-dashboard-line mr-2"></i> Dashboard</a>
+                <a href="?view=create" class="sidebar-link block p-3 rounded hover:bg-gray-100 <?= (isset($_GET['view']) && $_GET['view']=='create')?'active':'' ?>"><i class="ri-file-add-line mr-2"></i> New Invoice</a>
+                <a href="?view=history" class="sidebar-link block p-3 rounded hover:bg-gray-100 <?= (isset($_GET['view']) && $_GET['view']=='history')?'active':'' ?>"><i class="ri-history-line mr-2"></i> History</a>
+                <a href="?view=settings" class="sidebar-link block p-3 rounded hover:bg-gray-100 <?= (isset($_GET['view']) && $_GET['view']=='settings')?'active':'' ?>"><i class="ri-user-settings-line mr-2"></i> Settings</a>
+            </nav>
+            <div class="mt-auto p-4 border-t"><a href="?logout=true" class="text-red-500 flex items-center"><i class="ri-logout-box-line mr-2"></i> Logout</a></div>
+        </aside>
+        
+        <div class="md:hidden bg-white p-4 border-b flex justify-between items-center">
+            <span class="font-bold">Dr. <?= htmlspecialchars($currentUser['name']) ?></span>
+            <div class="space-x-4">
+                <a href="?view=create"><i class="ri-add-circle-line text-xl"></i></a>
+                <a href="?view=history"><i class="ri-history-line text-xl"></i></a>
+                <a href="?logout=true"><i class="ri-logout-box-r-line text-xl text-red-500"></i></a>
+            </div>
+        </div>
+
+        <main class="flex-1 p-4 md:p-8 overflow-y-auto">
+            
+            <?php if (!isset($_GET['view']) || $_GET['view'] === 'dashboard'): ?>
+                <h1 class="text-2xl font-bold mb-6">Overview</h1>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                    <div class="bg-white p-6 rounded-xl border shadow-sm">
+                        <div class="text-gray-500 mb-2">Income (30 Days)</div>
+                        <div class="text-4xl font-bold text-green-600">$<?= number_format($dashboardData['income'], 2) ?></div>
+                    </div>
+                    <div class="bg-white p-6 rounded-xl border shadow-sm">
+                        <h3 class="font-bold mb-4 border-b pb-2">Viral Symptoms (Top 5)</h3>
+                        <?php foreach($dashboardData['viral'] as $sym => $count): ?>
+                            <div class="flex justify-between py-1 border-b border-dashed last:border-0">
+                                <span class="capitalize"><?= htmlspecialchars($sym) ?></span>
+                                <span class="font-bold"><?= $count ?></span>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            <?php endif; ?>
+
+            <?php if (isset($_GET['view']) && $_GET['view'] === 'history'): ?>
+                <div class="flex justify-between items-center mb-6">
+                    <h1 class="text-2xl font-bold">History</h1>
+                    <a href="?view=create" class="bg-black text-white px-4 py-2 rounded text-sm">New Invoice</a>
+                </div>
+                <div class="bg-white rounded-xl border shadow-sm overflow-x-auto">
+                    <table class="w-full text-left text-sm">
+                        <thead class="bg-gray-50 border-b"><tr><th class="p-4">Date</th><th class="p-4">Patient</th><th class="p-4 text-right">Total</th><th class="p-4 text-center">Actions</th></tr></thead>
+                        <tbody class="divide-y">
+                            <?php foreach($history as $inv): ?>
+                            <tr>
+                                <td class="p-4"><?= $inv['date'] ?></td>
+                                <td class="p-4 font-medium"><?= htmlspecialchars($inv['patient']['name']) ?><br><span class="text-gray-400 text-xs"><?= $inv['patient']['phone'] ?></span></td>
+                                <td class="p-4 text-right font-bold">$<?= number_format($inv['financials']['total'], 2) ?></td>
+                                <td class="p-4 text-center space-x-2">
+                                    <a href="?view=create&edit_id=<?= $inv['id'] ?>" class="text-black hover:underline" title="Edit"><i class="ri-pencil-line text-lg"></i></a>
+                                    <a href="?share_id=<?= $inv['id'] ?>" target="_blank" class="text-blue-600 hover:underline" title="View"><i class="ri-eye-line text-lg"></i></a>
+                                    <button onclick="prompt('Copy Link:', '<?= 'http://'.$_SERVER['HTTP_HOST'].$_SERVER['PHP_SELF'].'?share_id='.$inv['id'] ?>')" class="text-gray-500"><i class="ri-share-line text-lg"></i></button>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            <?php endif; ?>
+
+            <?php if (isset($_GET['view']) && $_GET['view'] === 'create'): 
+                $editData = null;
+                if(isset($_GET['edit_id'])) {
+                    $editData = find_collection('invoices', ['id' => $_GET['edit_id'], 'doctor_id' => $_SESSION['user_id']]);
+                }
+            ?>
+                <form method="POST" onsubmit="prepareSubmission()" class="max-w-5xl mx-auto">
+                    <input type="hidden" name="action" value="save_invoice">
+                    <input type="hidden" name="invoice_id" value="<?= $editData['id'] ?? '' ?>">
+                    
+                    <div class="flex justify-between items-center mb-6">
+                        <h1 class="text-2xl font-bold"><?= $editData ? 'Edit Invoice' : 'New Invoice' ?></h1>
+                        <button type="submit" class="bg-black text-white px-6 py-2 rounded hover:bg-gray-800 shadow-lg">Save</button>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-xl border shadow-sm mb-6">
+                        <h3 class="font-bold mb-4 text-xs uppercase tracking-wider text-gray-500">Patient Details</h3>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                                <label class="block text-xs mb-1">Phone</label>
+                                <input type="tel" name="p_phone" list="list-phones" onchange="fillPatient(this.value)" value="<?= $editData['patient']['phone'] ?? '' ?>" class="w-full border p-2 rounded bg-gray-50" required placeholder="Search...">
+                                <datalist id="list-phones"><?php foreach($unique_patients as $p) echo "<option value='{$p['phone']}'>{$p['name']}</option>"; ?></datalist>
+                            </div>
+                            <div><label class="block text-xs mb-1">Name</label><input type="text" name="p_name" id="p_name" value="<?= $editData['patient']['name'] ?? '' ?>" class="w-full border p-2 rounded" required></div>
+                            <div class="grid grid-cols-3 gap-2">
+                                <div><label class="block text-xs mb-1">Age</label><input type="number" name="p_age" id="p_age" value="<?= $editData['patient']['age'] ?? '' ?>" class="w-full border p-2 rounded"></div>
+                                <div><label class="block text-xs mb-1">Sex</label><input type="text" name="p_gender" id="p_gender" value="<?= $editData['patient']['gender'] ?? '' ?>" class="w-full border p-2 rounded" placeholder="M/F"></div>
+                                <div><label class="block text-xs mb-1">Wt</label><input type="number" name="p_weight" id="p_weight" value="<?= $editData['patient']['weight'] ?? '' ?>" class="w-full border p-2 rounded"></div>
+                            </div>
+                            <div><label class="block text-xs mb-1">Date</label><input type="date" name="date" value="<?= $editData['date'] ?? date('Y-m-d') ?>" class="w-full border p-2 rounded"></div>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+                        <div class="bg-white p-4 rounded-xl border shadow-sm">
+                            <div class="flex justify-between mb-2"><h3 class="font-bold text-sm">Symptoms</h3><button type="button" onclick="addRow('symptom')" class="text-xs bg-gray-100 px-2 py-1 rounded">+ Add</button></div>
+                            <div id="symptoms-container" class="space-y-2"></div>
+                        </div>
+                        <div class="bg-white p-4 rounded-xl border shadow-sm">
+                            <div class="flex justify-between mb-2"><h3 class="font-bold text-sm">Diagnosis</h3><button type="button" onclick="addRow('diagnosis')" class="text-xs bg-gray-100 px-2 py-1 rounded">+ Add</button></div>
+                            <div id="diagnosis-container" class="space-y-2"></div>
+                        </div>
+                    </div>
+
+                    <div class="bg-white p-4 rounded-xl border shadow-sm mb-6">
+                        <div class="flex justify-between mb-2"><h3 class="font-bold text-sm">Prescription</h3><button type="button" onclick="addRow('medicine')" class="text-xs bg-black text-white px-3 py-1 rounded">+ Add</button></div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-sm text-left">
+                                <thead><tr class="text-gray-500 text-xs"><th class="p-2">Name</th><th class="p-2">Qty</th><th class="p-2">Food</th><th class="p-2">Time</th><th class="p-2">Days</th><th></th></tr></thead>
+                                <tbody id="medicines-container"></tbody>
+                            </table>
+                        </div>
+                        <datalist id="list-meds"><?php foreach($unique_medicines as $m) echo "<option value='$m'>"; ?></datalist>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-xl border shadow-sm">
+                         <div class="flex justify-between mb-2"><h3 class="font-bold text-sm">Services</h3><button type="button" onclick="addRow('service')" class="text-xs bg-gray-100 px-2 py-1 rounded">+ Add</button></div>
+                        <div id="services-container" class="space-y-2 mb-6"></div>
+
+                        <div class="border-t pt-4 flex flex-col items-end space-y-2">
+                            <div class="flex items-center gap-4">
+                                <label class="text-sm"><input type="checkbox" name="gst_enabled" id="gst_check" onchange="calculateTotal()" <?= ($editData['financials']['gst_enabled'] ?? false) ? 'checked' : '' ?>> GST</label>
+                                <input type="number" name="gst_percent" id="gst_val" value="<?= $editData['financials']['gst_percent'] ?? 18 ?>" class="w-16 border p-1 text-right text-sm" oninput="calculateTotal()"> %
+                            </div>
+                            <div class="flex items-center gap-4">
+                                <label class="text-sm"><input type="checkbox" name="discount_enabled" id="disc_check" onchange="calculateTotal()" <?= ($editData['financials']['discount_enabled'] ?? false) ? 'checked' : '' ?>> Discount</label>
+                                <input type="number" name="discount_percent" id="disc_val" value="<?= $editData['financials']['discount_percent'] ?? 0 ?>" class="w-16 border p-1 text-right text-sm" oninput="calculateTotal()"> %
+                            </div>
+                            <div class="text-xl font-bold mt-2">Total: $<span id="display_total">0.00</span></div>
+                            <input type="hidden" name="final_total" id="final_total_input">
+                        </div>
+                    </div>
+
+                    <input type="hidden" name="symptoms_json" id="sym_json">
+                    <input type="hidden" name="diagnosis_json" id="dia_json">
+                    <input type="hidden" name="medicines_json" id="med_json">
+                    <input type="hidden" name="services_json" id="ser_json">
+                </form>
+
+                <script>
+                    const patientsDB = <?= json_encode($unique_patients) ?>;
+                    
+                    // Edit Data Injection
+                    const existingSymptoms = <?= json_encode($editData['symptoms'] ?? []) ?>;
+                    const existingDiagnosis = <?= json_encode($editData['diagnosis'] ?? []) ?>;
+                    const existingMedicines = <?= json_encode($editData['medicines'] ?? []) ?>;
+                    const existingServices = <?= json_encode($editData['services'] ?? []) ?>;
+
+                    function fillPatient(phone) {
+                        if(patientsDB[phone]) {
+                            document.getElementById('p_name').value = patientsDB[phone].name;
+                            document.getElementById('p_age').value = patientsDB[phone].age;
+                            document.getElementById('p_gender').value = patientsDB[phone].gender;
+                            document.getElementById('p_weight').value = patientsDB[phone].weight;
+                        }
+                    }
+
+                    function addRow(type, data = null) {
+                        const id = Date.now() + Math.random();
+                        let html = '';
+                        
+                        // Helpers for value injection
+                        const v = (key) => data ? data[key] : ''; 
+                        
+                        if(type === 'symptom') {
+                            html = `<div class="flex gap-2" id="${id}">
+                                <input type="text" value="${v('name')}" class="sym-name flex-1 border p-2 rounded text-sm" placeholder="Symptom">
+                                <input type="number" value="${v('days')}" class="sym-days w-16 border p-2 rounded text-sm" placeholder="Days">
+                                <select class="sym-type border p-2 rounded text-sm">
+                                    <option ${v('type')=='Mild'?'selected':''}>Mild</option>
+                                    <option ${v('type')=='Medium'?'selected':''}>Medium</option>
+                                    <option ${v('type')=='Severe'?'selected':''}>Severe</option>
+                                </select>
+                                <button type="button" onclick="removeRow('${id}')" class="text-red-500"><i class="ri-close-circle-line"></i></button>
+                            </div>`;
+                            document.getElementById('symptoms-container').insertAdjacentHTML('beforeend', html);
+                        } else if (type === 'diagnosis') {
+                            html = `<div class="flex gap-2" id="${id}">
+                                <input type="text" value="${v('name')}" class="dia-name flex-1 border p-2 rounded text-sm" placeholder="Condition">
+                                <button type="button" onclick="removeRow('${id}')" class="text-red-500"><i class="ri-close-circle-line"></i></button>
+                            </div>`;
+                            document.getElementById('diagnosis-container').insertAdjacentHTML('beforeend', html);
+                        } else if (type === 'medicine') {
+                            html = `<tr id="${id}" class="border-b">
+                                <td class="p-2"><input value="${v('name')}" list="list-meds" class="med-name w-full border p-1 rounded"></td>
+                                <td class="p-2"><input value="${v('quantity')}" class="med-qty w-full border p-1 rounded"></td>
+                                <td class="p-2"><select class="med-food w-full border p-1 rounded"><option ${v('when')=='After Food'?'selected':''}>After Food</option><option ${v('when')=='Before Food'?'selected':''}>Before Food</option></select></td>
+                                <td class="p-2"><input value="${v('time')}" class="med-time w-full border p-1 rounded" placeholder="1-0-1"></td>
+                                <td class="p-2"><input value="${v('days')}" class="med-days w-full border p-1 rounded"></td>
+                                <td class="p-2"><button type="button" onclick="removeRow('${id}')" class="text-red-500"><i class="ri-close-circle-line"></i></button></td>
+                            </tr>`;
+                            document.getElementById('medicines-container').insertAdjacentHTML('beforeend', html);
+                        } else if (type === 'service') {
+                            html = `<div class="flex gap-2 items-center" id="${id}">
+                                <input type="datetime-local" value="${v('datetime')}" class="ser-date border p-2 rounded text-sm text-gray-500">
+                                <input type="text" value="${v('name')}" class="ser-name flex-1 border p-2 rounded text-sm" placeholder="Service">
+                                <input type="number" value="${v('cost')}" class="ser-cost w-24 border p-2 rounded text-sm" placeholder="Cost" oninput="calculateTotal()">
+                                <input type="number" value="${v('qty')||1}" class="ser-qty w-16 border p-2 rounded text-sm" oninput="calculateTotal()">
+                                <button type="button" onclick="removeRow('${id}')" class="text-red-500"><i class="ri-close-circle-line"></i></button>
+                            </div>`;
+                            document.getElementById('services-container').insertAdjacentHTML('beforeend', html);
+                        }
+                    }
+
+                    function removeRow(id) { document.getElementById(id).remove(); calculateTotal(); }
+
+                    function calculateTotal() {
+                        let subtotal = 0;
+                        document.querySelectorAll('#services-container > div').forEach(row => {
+                            subtotal += (parseFloat(row.querySelector('.ser-cost').value)||0) * (parseFloat(row.querySelector('.ser-qty').value)||1);
+                        });
+
+                        let final = subtotal;
+                        if(document.getElementById('gst_check').checked) final += subtotal * (parseFloat(document.getElementById('gst_val').value)/100);
+                        if(document.getElementById('disc_check').checked) final -= subtotal * (parseFloat(document.getElementById('disc_val').value)/100);
+                        
+                        document.getElementById('display_total').innerText = final.toFixed(2);
+                        document.getElementById('final_total_input').value = final.toFixed(2);
+                    }
+
+                    function prepareSubmission() {
+                        const collect = (sel, fn) => Array.from(document.querySelectorAll(sel)).map(fn);
+                        
+                        document.getElementById('sym_json').value = JSON.stringify(collect('#symptoms-container > div', r => ({
+                            name: r.querySelector('.sym-name').value, days: r.querySelector('.sym-days').value, type: r.querySelector('.sym-type').value
+                        })));
+                        
+                        document.getElementById('dia_json').value = JSON.stringify(collect('#diagnosis-container > div', r => ({ name: r.querySelector('.dia-name').value })));
+                        
+                        document.getElementById('med_json').value = JSON.stringify(collect('#medicines-container tr', r => ({
+                            name: r.querySelector('.med-name').value, quantity: r.querySelector('.med-qty').value, when: r.querySelector('.med-food').value, time: r.querySelector('.med-time').value, days: r.querySelector('.med-days').value
+                        })));
+                        
+                        document.getElementById('ser_json').value = JSON.stringify(collect('#services-container > div', r => ({
+                            datetime: r.querySelector('.ser-date').value, name: r.querySelector('.ser-name').value, cost: r.querySelector('.ser-cost').value, qty: r.querySelector('.ser-qty').value
+                        })));
+                    }
+
+                    window.onload = function() {
+                        // Load existing data or add empty rows
+                        existingSymptoms.length ? existingSymptoms.forEach(d => addRow('symptom', d)) : addRow('symptom');
+                        existingDiagnosis.length ? existingDiagnosis.forEach(d => addRow('diagnosis', d)) : addRow('diagnosis');
+                        existingMedicines.length ? existingMedicines.forEach(d => addRow('medicine', d)) : addRow('medicine');
+                        existingServices.length ? existingServices.forEach(d => addRow('service', d)) : addRow('service');
+                        
+                        calculateTotal(); // Recalculate totals based on loaded data
+                    }
+                </script>
+            <?php endif; ?>
+
+            <?php if (isset($_GET['view']) && $_GET['view'] === 'settings'): ?>
+                <h1 class="text-2xl font-bold mb-6">Profile</h1>
+                <form method="POST" class="bg-white p-6 rounded-xl border shadow-sm max-w-2xl">
+                    <input type="hidden" name="action" value="update_profile">
+                    <?php if($success): ?><div class="bg-green-100 text-green-800 p-2 rounded mb-4"><?= $success ?></div><?php endif; ?>
+                    <div class="space-y-4">
+                        <div><label class="block text-sm font-bold mb-1">Name</label><input type="text" name="name" value="<?= htmlspecialchars($currentUser['name']) ?>" class="w-full border p-2 rounded"></div>
+                        <div><label class="block text-sm font-bold mb-1">Email</label><input type="email" name="email" value="<?= htmlspecialchars($currentUser['email']) ?>" class="w-full border p-2 rounded"></div>
+                        <div><label class="block text-sm font-bold mb-1">Phone</label><input type="tel" name="phone" value="<?= htmlspecialchars($currentUser['phone']) ?>" class="w-full border p-2 rounded"></div>
+                        <div><label class="block text-sm font-bold mb-1">Address</label><input type="text" name="address" value="<?= htmlspecialchars($currentUser['address']) ?>" class="w-full border p-2 rounded"></div>
+                        <div><label class="block text-sm font-bold mb-1">Password</label><input type="password" name="password" placeholder="New Password (Optional)" class="w-full border p-2 rounded"></div>
+                    </div>
+                    <button class="mt-6 bg-black text-white px-6 py-2 rounded">Update</button>
+                </form>
+            <?php endif; ?>
+        </main>
+    </div>
+<?php endif; ?>
 </body>
 </html>

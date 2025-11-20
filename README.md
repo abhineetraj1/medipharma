@@ -1,55 +1,90 @@
-# Medipharma
-The MediPharma Integrated Healthcare Platform is a lightweight, digital-first solution built in **PHP** for small, independent owner-operator businesses, providing a single user account access to two highly functional, sandboxed systems.
+# Medipharma - Unified Business Management Platform
 
-| Module | Primary Business Use | Target User |
-| :--- | :--- | :--- |
-| **MediCare (Doctor Module)** | **Patient Care and Prescription Management:** Streamlines consultation-to-prescription workflow, enhances patient history tracking, and facilitates secure communication. | Doctor / Clinic Owner |
-| **Pharma+ (Pharmacy Module)** | **Inventory Control and Profit Optimization:** Provides comprehensive stock management, accurate Point-of-Sale (POS) tracking, and business intelligence to prevent stock-outs and identify profitable items. | Pharmacist / Store Owner |
+## Abstract
 
----
+Medipharma is a comprehensive, web-based management suite designed to streamline operations for small businesses in the healthcare and service sectors. It integrates three distinct operational modules—Pharmacy Management, Medical Practice Administration, and Restaurant Point-of-Sale—into a single, cohesive platform. Built with portability and simplicity in mind, the system eliminates the need for complex database installations or expensive subscription services, offering a lightweight solution for inventory control, financial tracking, and customer relationship management.
 
-## 2. MediCare (Doctor Module) Features and Workflows
+## The Problem
 
-This module is designed to manage clinic operations, focusing on efficient patient consultation and record keeping.
+Small business owners, particularly in pharmacy, healthcare, and food services, often face a dilemma when choosing management software. Enterprise Resource Planning (ERP) systems are typically expensive, require significant technical infrastructure (servers, complex databases), and come with steep learning curves. Conversely, manual paper-based record-keeping is prone to errors and lacks analytical insight.
 
-### Core Workflow: Invoice/Prescription Creation
+Medipharma bridges this gap by providing a "zero-setup" digital solution. It addresses the specific needs of:
 
-* **Complex Dynamic Form:** Uses a dynamic, JavaScript-driven form within a modal to capture all consultation details. Users can add/remove multiple entries for **symptoms**, **medicines** (name, quantity, timing), and **services** (name, price) within a single invoice.
-* **Unique Business Rule:** The system enforces a specific financial logic: all prescribed **medicines are priced at $0$** in the final invoice calculation. The grand total is derived solely from the cost of services, plus any applicable tax or discount.
-* **Patient Database:** The act of creating an invoice implicitly builds and updates the patient database (`patients.json`). Patient records are identified by their **phone number** (acting as a primary key).
+* Pharmacies that struggle with tracking medication expiry dates and predicting stock shortages.
 
-### Patient Management and Communication
+* Doctors who need a quick way to generate digital prescriptions and track patient history without navigating bloated hospital management systems.
 
-* **Patient History View:** A dedicated modal allows the doctor to look up a patient (via phone number) and immediately see a consolidated view of **all past visits and prescriptions** for that individual.
-* **Public Sharing:** The doctor can generate a **secure, read-only public URL** for any invoice. This link can be easily shared with the patient, allowing them to view their prescription and diagnosis without needing to log in.
+* Restaurants that require a fast billing interface and immediate insight into their best-selling menu items.
 
-### Insights and Business Intelligence
+## Core Algorithms
 
-* **Insights Dashboard:** Provides crucial clinic analytics, including 7-day revenue tracking and analysis of **top-reported symptoms**.
-* **Critical Patient List:** Features an algorithm that identifies and flags patients based on the presence of specific keywords (e.g., "chest pain") in the symptoms field, aiding in proactive care management.
+Beyond standard data storage, the platform utilizes several custom algorithms to provide predictive insights and analytical data to the user.
 
----
+1. Sales Trajectory Forecasting
 
-## 3. Pharma+ (Pharmacy Module) Features and Workflows
+The system analyzes transaction history over the past seven to thirty days to establish a daily revenue baseline. It then applies a trend analysis to project estimated revenue for the upcoming week or month. This allows business owners to anticipate cash flow and plan expenditures accordingly.
 
-This module provides a full suite of tools for managing a retail pharmacy, designed to improve profitability and stock health.
+2. Inventory Burn Rate & Stock-Out Prediction
 
-### Core Workflow: Point-of-Sale (POS) Transaction
+Instead of simple static "low stock" alerts, the Pharmacy module calculates the "burn rate" (average daily consumption) of every item based on recent invoice data. It uses this rate to mathematically predict the exact date an item will go out of stock. This is critical for maintaining inventory of vital medicines.
 
-* **Stock Check Pre-Commit:** When a customer submits a sale (`action add_invoice`), the system first iterates through the ordered items and checks the `inventory.json` file. It **verifies that stock\_quantity $\ge$ requested\_quantity** for every single item before proceeding.
-* **Automatic Stock Control:** If the stock check is passed, the system automatically **deducts the sold quantity** from the corresponding items in `inventory.json`.
-* **Profit Tracking Algorithm:** The system calculates and stores the **exact profit** for every sale. It compares the items' `price_per_unit` (sale price) against their original `purchase_cost` to calculate the difference.
-* **Customer History Update:** The transaction updates the customer's record (`customers.json`), tracking their `total_spent` and `order_count`.
+3. Clinical Trend Detection
 
-### Inventory and Financial Management
+The Doctor module aggregates symptom data from patient visits over a rolling 30-day period. It ranks these symptoms by frequency to identify potential viral outbreaks or common health issues trending within the patient demographic, aiding the doctor in diagnosis and community health awareness.
 
-* **Inventory Management:** Full CRUD (Create, Read, Update, Delete) functionality for all stock, tracking cost, sale price, and expiry date.
-* **Stock-Out Prediction:** A predictive algorithm runs continuously. It calculates an **average daily usage** for each item (based on 30 days of sales) and then calculates **days\_until\_empty** (current stock $\div$ average daily usage). Items with less than 14 days of stock are flagged as "at risk."
-* **Sales Forecasting:** Uses a simple linear trend extrapolation over the last 7 days of sales to provide a **sales prediction** for the next 7-day period.
-* **Expense Tracking:** A dedicated simple ledger (`expenses.json`) for recording all miscellaneous business expenses.
-* **Data Export:** Allows the user to export inventory, sales, and financial (expense) data to **CSV files** for external analysis or accounting.
+4. Popularity Indexing
 
-### Customer Loyalty and Analytics
+The Restaurant and Pharmacy modules automatically analyze line-item sales data to rank products. This algorithm sorts items into "Top Performing" and "Underperforming" categories, giving owners immediate visibility into what is selling well and what "dead stock" needs to be cleared.
 
-* **Customer Management:** Lists all customers, sortable by **Purchasing Power** (based on `total_spent` and `order_count`).
-* **Dashboard Visuals:** Includes a rich dashboard with stats cards, alerts for low-stock and expiring items, and a Chart.js **7-day sales graph**.
+## Features
+
+### General Platform Features
+
+* Zero-Database Architecture: Uses a portable JSON-based data structure, ensuring data is easy to back up, move, and secure without SQL servers.
+
+* Responsive Interface: Fully functional on desktops, tablets, and mobile devices.
+
+* Privacy Focused: All data resides locally or on the user's specific host, ensuring complete ownership of business records.
+
+### Module: Pharmacy Manager
+
+* Inventory Control: Detailed tracking of purchase costs, sale prices, stock quantities, and batch expiry dates.
+
+* Smart Invoicing: Generates professional invoices with automated calculations for taxes (GST) and discounts.
+
+* Customer Profiling: Tracks purchase history by customer phone number, allowing pharmacists to monitor chronic medication adherence.
+
+* Expiry Alerts: Automated visual warnings for medicines approaching their expiration date.
+
+* Financial Reporting: Exportable CSV reports for Inventory, Sales, and Financial Expenses.
+
+### Module: Doctor Portal
+
+* Digital Prescriptions: Create comprehensive prescriptions including diagnosis, medication dosage, timing instructions, and additional services.
+
+* Patient Database: Auto-saves patient demographics (Age, Gender, Weight) for quick retrieval during follow-up visits.
+
+* Revenue Dashboard: Visual tracking of income generated from consultations and services over the last 30 days.
+
+* Public Sharing: Generates unique, shareable links for prescriptions and invoices, allowing patients to view their records remotely.
+
+* Service Billing: Flexible billing for consultations and medical procedures with tax and discount management.
+
+### Module: Restaurant
+
+* Menu Management: Real-time toggling of item availability and price updates.
+
+* Quick-Bill Interface: Designed for speed, allowing cashiers to build orders rapidly during peak hours.
+
+* Sales Analytics: Automatic categorization of menu items into best-sellers and least popular items.
+
+* Taxation & Discounts: On-the-fly toggles for applying GST and promotional discounts to individual bills.
+
+* Transaction History: Searchable invoice history with options to edit or delete records if errors occur.
+
+## Technical Note
+
+This project is built using standard PHP for server-side logic and vanilla JavaScript/CSS for the frontend, ensuring maximum compatibility with all hosting environments. Data integrity is maintained through file locking mechanisms during write operations.
+
+## Developer
+* [Abhineet Raj](https://github.com/abhineetraj1)

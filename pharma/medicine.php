@@ -1,6 +1,17 @@
 <?php
 error_reporting(E_ERROR | E_PARSE);
 date_default_timezone_set('UTC');
+
+session_start();
+
+// Support logout via GET (sidebar uses ?action=logout)
+if (isset($_GET['action']) && $_GET['action'] === 'logout') {
+    session_unset();
+    session_destroy();
+    header("Location: medicine.php");
+    exit;
+}
+
 function read_collection($db) {
     if (!file_exists($db . ".json")) {
         file_put_contents($db . ".json", json_encode([], JSON_PRETTY_PRINT));
@@ -8,6 +19,7 @@ function read_collection($db) {
     $a = file_get_contents($db . ".json");
     return json_decode($a, true);
 }
+
 function write_collection($db, $entry) {
     $data = read_collection($db);
     array_push($data, $entry);
@@ -15,11 +27,13 @@ function write_collection($db, $entry) {
     fwrite($file, json_encode($data, JSON_PRETTY_PRINT));
     fclose($file);
 }
+
 function update_collection_data($db, $data) {
     $file = fopen($db . ".json", "w");
     fwrite($file, json_encode($data, JSON_PRETTY_PRINT));
     fclose($file);
 }
+
 function find_collection($db, $criteria) {
     $data = read_collection($db);
     foreach ($data as $entry) {
@@ -36,6 +50,7 @@ function find_collection($db, $criteria) {
     }
     return null;
 }
+
 function find_many_collections($db, $criteria) {
     $data = read_collection($db);
     $results = [];
@@ -53,6 +68,7 @@ function find_many_collections($db, $criteria) {
     }
     return $results;
 }
+
 function update_collection_item($db, $identifierKey, $identifierValue, $updatedEntry) {
     $data = read_collection($db);
     $found = false;
@@ -69,6 +85,7 @@ function update_collection_item($db, $identifierKey, $identifierValue, $updatedE
     }
     return false;
 }
+
 function delete_collection_item($db, $identifierKey, $identifierValue) {
     $data = read_collection($db);
     $newData = [];
@@ -86,12 +103,277 @@ function delete_collection_item($db, $identifierKey, $identifierValue) {
     }
     return false;
 }
+
+function get_user_db_path($userId) {
+    return "user_data/{$userId}";
+}
+
+function read_user_collection($userId, $collection) {
+    $path = get_user_db_path($userId) . "/{$collection}.json";
+    if (!file_exists(dirname($path))) {
+        mkdir(dirname($path), 0777, true);
+    }
+    if (!file_exists($path)) {
+        file_put_contents($path, json_encode([], JSON_PRETTY_PRINT));
+    }
+    $content = file_get_contents($path);
+    return json_decode($content, true);
+}
+
+function write_user_collection($userId, $collection, $entry) {
+    $data = read_user_collection($userId, $collection);
+    array_push($data, $entry);
+    file_put_contents(get_user_db_path($userId) . "/{$collection}.json", json_encode($data, JSON_PRETTY_PRINT));
+}
+
+function update_user_collection_data($userId, $collection, $data) {
+    file_put_contents(get_user_db_path($userId) . "/{$collection}.json", json_encode($data, JSON_PRETTY_PRINT));
+}
+
+function find_user_collection($userId, $collection, $criteria) {
+    $data = read_user_collection($userId, $collection);
+    foreach ($data as $entry) {
+        $match = true;
+        foreach ($criteria as $key => $value) {
+            if (!isset($entry[$key]) || $entry[$key] !== $value) {
+                $match = false;
+                break;
+            }
+        }
+        if ($match) {
+            return $entry;
+        }
+    }
+    return null;
+}
+
+function find_many_user_collections($userId, $collection, $criteria) {
+    $data = read_user_collection($userId, $collection);
+    $results = [];
+    foreach ($data as $entry) {
+        $match = true;
+        foreach ($criteria as $key => $value) {
+            if (!isset($entry[$key]) || $entry[$key] !== $value) {
+                $match = false;
+                break;
+            }
+        }
+        if ($match) {
+            $results[] = $entry;
+        }
+    }
+    return $results;
+}
+
+function update_user_collection_item($userId, $collection, $identifierKey, $identifierValue, $updatedEntry) {
+    $data = read_user_collection($userId, $collection);
+    $found = false;
+    foreach ($data as $key => $entry) {
+        if (isset($entry[$identifierKey]) && $entry[$identifierKey] === $identifierValue) {
+            $data[$key] = $updatedEntry;
+            $found = true;
+            break;
+        }
+    }
+    if ($found) {
+        update_user_collection_data($userId, $collection, $data);
+        return true;
+    }
+    return false;
+}
+
+function delete_user_collection_item($userId, $collection, $identifierKey, $identifierValue) {
+    $data = read_user_collection($userId, $collection);
+    $newData = [];
+    $found = false;
+    foreach ($data as $entry) {
+        if (isset($entry[$identifierKey]) && $entry[$identifierKey] === $identifierValue) {
+            $found = true;
+        } else {
+            $newData[] = $entry;
+        }
+    }
+    if ($found) {
+        update_user_collection_data($userId, $collection, $newData);
+        return true;
+    }
+    return false;
+}
+
+if (!isset($_SESSION['user_id'])) {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['auth_action'])) {
+        $auth_action = $_POST['auth_action'];
+        $users = read_collection('users');
+        if ($auth_action === 'signup') {
+            $name = htmlspecialchars(trim($_POST['name']));
+            $email = htmlspecialchars(trim($_POST['email']));
+            $phone = htmlspecialchars(trim($_POST['phone']));
+            $address = htmlspecialchars(trim($_POST['address']));
+            $password = $_POST['password'];
+            if (strlen($phone) < 10 || strlen($password) < 6) {
+                $error = "Phone must be at least 10 digits and password at least 6 characters.";
+            } else {
+                foreach ($users as $u) {
+                    if ($u['email'] === $email) {
+                        $error = "Email already registered.";
+                        break;
+                    }
+                }
+                if (!isset($error)) {
+                    $userId = 'user_' . uniqid();
+                    $newUser = [
+                        'id' => $userId,
+                        'name' => $name,
+                        'email' => $email,
+                        'phone' => $phone,
+                        'address' => $address,
+                        'password' => password_hash($password, PASSWORD_DEFAULT)
+                    ];
+                    write_collection('users', $newUser);
+                    $_SESSION['user_id'] = $userId;
+                    header("Location: medicine.php");
+                    exit;
+                }
+            }
+        } elseif ($auth_action === 'login') {
+            $email = htmlspecialchars(trim($_POST['email']));
+            $password = $_POST['password'];
+            foreach ($users as $u) {
+                if ($u['email'] === $email && password_verify($password, $u['password'])) {
+                    $_SESSION['user_id'] = $u['id'];
+                    header("Location: medicine.php");
+                    exit;
+                }
+            }
+            $error = "Invalid email or password.";
+        }
+    }
+    ?>
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Sign In / Sign Up</title>
+        <style>
+            body { font-family: Arial, sans-serif; background: #f5f7fa; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
+            .auth-container { background: white; padding: 2rem; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); width: 100%; max-width: 400px; }
+            .auth-container h2 { margin-bottom: 1.5rem; text-align: center; color: #1b263b; }
+            .form-group { margin-bottom: 1rem; }
+            .form-group label { display: block; margin-bottom: 0.5rem; font-weight: 600; color: #415a77; }
+            .form-control { width: 100%; padding: 0.75rem; border: 1px solid #ddd; border-radius: 8px; font-size: 1rem; }
+            .btn { width: 100%; padding: 0.75rem; background: #415a77; color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 1rem; font-weight: 600; }
+            .btn:hover { background: #1b263b; }
+            .switch-form { text-align: center; margin-top: 1rem; color: #415a77; }
+            .switch-form a { color: #415a77; text-decoration: underline; cursor: pointer; }
+            .error { color: #e76f51; margin-bottom: 1rem; text-align: center; }
+        </style>
+    </head>
+    <body>
+        <div class="auth-container">
+            <?php if (isset($_GET['form']) && $_GET['form'] === 'signup'): ?>
+                <h2>Sign Up</h2>
+                <?php if (isset($error)) echo "<div class='error'>$error</div>"; ?>
+                <form method="POST">
+                    <input type="hidden" name="auth_action" value="signup">
+                    <div class="form-group">
+                        <label for="name">Name</label>
+                        <input type="text" name="name" class="form-control" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="email">Email</label>
+                        <input type="email" name="email" class="form-control" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="phone">Phone</label>
+                        <input type="text" name="phone" class="form-control" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="address">Address</label>
+                        <input type="text" name="address" class="form-control" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="password">Password</label>
+                        <input type="password" name="password" class="form-control" required>
+                    </div>
+                    <button type="submit" class="btn">Sign Up</button>
+                </form>
+                <div class="switch-form">
+                    Already have an account? <a href="medicine.php">Sign In</a>
+                </div>
+            <?php else: ?>
+                <h2>Sign In</h2>
+                <?php if (isset($error)) echo "<div class='error'>$error</div>"; ?>
+                <form method="POST">
+                    <input type="hidden" name="auth_action" value="login">
+                    <div class="form-group">
+                        <label for="email">Email</label>
+                        <input type="email" name="email" class="form-control" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="password">Password</label>
+                        <input type="password" name="password" class="form-control" required>
+                    </div>
+                    <button type="submit" class="btn">Sign In</button>
+                </form>
+                <div class="switch-form">
+                    Don't have an account? <a href="medicine.php?form=signup">Sign Up</a>
+                </div>
+            <?php endif; ?>
+        </div>
+    </body>
+    </html>
+    <?php
+    exit;
+}
+
+$userId = $_SESSION['user_id'];
+$user = find_collection('users', ['id' => $userId]);
+if (!$user) {
+    session_destroy();
+    header("Location: medicine.php");
+    exit;
+}
+
 $ACTION_SUCCESS = '';
 $ACTION_ERROR = '';
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     try {
         switch ($action) {
+            case 'edit_profile':
+                $name = htmlspecialchars(trim($_POST['name']));
+                $email = htmlspecialchars(trim($_POST['email']));
+                $phone = htmlspecialchars(trim($_POST['phone']));
+                $address = htmlspecialchars(trim($_POST['address']));
+                if (strlen($phone) < 10) {
+                    throw new Exception("Phone must be at least 10 digits.");
+                }
+                $updatedUser = $user;
+                $updatedUser['name'] = $name;
+                $updatedUser['email'] = $email;
+                $updatedUser['phone'] = $phone;
+                $updatedUser['address'] = $address;
+                update_collection_item('users', 'id', $userId, $updatedUser);
+                $user = $updatedUser;
+                $ACTION_SUCCESS = "Profile updated successfully.";
+                break;
+            case 'change_password':
+                $current = $_POST['current_password'];
+                $new = $_POST['new_password'];
+                if (!password_verify($current, $user['password'])) {
+                    throw new Exception("Current password is incorrect.");
+                }
+                if (strlen($new) < 6) {
+                    throw new Exception("New password must be at least 6 characters.");
+                }
+                $updatedUser = $user;
+                $updatedUser['password'] = password_hash($new, PASSWORD_DEFAULT);
+                update_collection_item('users', 'id', $userId, $updatedUser);
+                $user = $updatedUser;
+                $ACTION_SUCCESS = "Password changed successfully.";
+                break;
             case 'add_stock':
                 $newItem = [
                     'id' => 'stock_' . uniqid(),
@@ -101,7 +383,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'price_per_unit' => (float)$_POST['price_per_unit'],
                     'expiry' => htmlspecialchars($_POST['expiry']),
                 ];
-                write_collection('inventory', $newItem);
+                write_user_collection($userId, 'inventory', $newItem);
                 $ACTION_SUCCESS = "Stock item '{$newItem['name']}' added successfully.";
                 break;
             case 'add_expense':
@@ -111,12 +393,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'amount' => (float)$_POST['amount'],
                     'date' => date('Y-m-d'),
                 ];
-                write_collection('expenses', $newExpense);
+                write_user_collection($userId, 'expenses', $newExpense);
                 $ACTION_SUCCESS = "Expense '{$newExpense['name']}' added successfully.";
                 break;
             case 'delete_expense':
                 $expenseId = $_POST['id'];
-                delete_collection_item('expenses', 'id', $expenseId);
+                delete_user_collection_item($userId, 'expenses', 'id', $expenseId);
                 $ACTION_SUCCESS = "Expense deleted successfully.";
                 break;
             case 'add_invoice':
@@ -132,7 +414,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 foreach ($items['name'] as $key => $name) {
                     $quantity = (int)$items['quantity'][$key];
                     if ($quantity <= 0) continue;
-                    $stockItem = find_collection('inventory', ['name' => $name]);
+                    $stockItem = find_user_collection($userId, 'inventory', ['name' => $name]);
                     if (!$stockItem) {
                         throw new Exception("Item '{$name}' not found in stock.");
                     }
@@ -153,9 +435,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $taxAmount = ($subTotal - $discount) * ($tax / 100);
                 $grandTotal = ($subTotal - $discount) + $taxAmount;
                 foreach ($invoiceItems as $item) {
-                    $stockItem = find_collection('inventory', ['name' => $item['name']]);
+                    $stockItem = find_user_collection($userId, 'inventory', ['name' => $item['name']]);
                     $stockItem['quantity'] -= $item['quantity'];
-                    update_collection_item('inventory', 'id', $stockItem['id'], $stockItem);
+                    update_user_collection_item($userId, 'inventory', 'id', $stockItem['id'], $stockItem);
                 }
                 $newInvoice = [
                     'id' => 'inv_' . uniqid(),
@@ -172,8 +454,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'total_cost' => $totalCost,
                     'profit' => $grandTotal - $totalCost,
                 ];
-                write_collection('invoices', $newInvoice);
-                $customer = find_collection('customers', ['phone' => $customerPhone]);
+                write_user_collection($userId, 'invoices', $newInvoice);
+                $customer = find_user_collection($userId, 'customers', ['phone' => $customerPhone]);
                 if (!$customer) {
                     $customer = [
                         'id' => 'cust_' . uniqid(),
@@ -188,40 +470,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $customer['total_spent'] += $grandTotal;
                 $customer['order_count'] += 1;
                 $customer['history'][] = $newInvoice['id'];
-                if (find_collection('customers', ['phone' => $customerPhone])) {
-                    update_collection_item('customers', 'phone', $customerPhone, $customer);
+                if (find_user_collection($userId, 'customers', ['phone' => $customerPhone])) {
+                    update_user_collection_item($userId, 'customers', 'phone', $customerPhone, $customer);
                 } else {
-                    write_collection('customers', $customer);
+                    write_user_collection($userId, 'customers', $customer);
                 }
                 $ACTION_SUCCESS = "Invoice {$newInvoice['id']} created successfully.";
                 break;
+            case 'logout':
+                session_destroy();
+                header("Location: medicine.php");
+                exit;
         }
     } catch (Exception $e) {
         $ACTION_ERROR = $e->getMessage();
     }
-    if ($ACTION_SUCCESS && !$ACTION_ERROR) {
+    if ($ACTION_SUCCESS && !$ACTION_ERROR && $action !== 'logout') {
         $view = $_GET['view'] ?? 'dashboard';
         header("Location: medicine.php?view=$view&success=" . urlencode($ACTION_SUCCESS));
         exit;
     }
 }
+
 if (isset($_GET['success'])) {
     $ACTION_SUCCESS = htmlspecialchars($_GET['success']);
 }
 if (isset($_GET['error'])) {
     $ACTION_ERROR = htmlspecialchars($_GET['error']);
 }
-
 if (isset($_GET['detail']) && isset($_GET['id'])) {
     $detailType = $_GET['detail'];
     $id = $_GET['id'];
     $record = null;
     if ($detailType === 'invoice') {
-        $record = find_collection('invoices', ['id' => $id]);
+        $record = find_user_collection($userId, 'invoices', ['id' => $id]);
     } elseif ($detailType === 'stock') {
-        $record = find_collection('inventory', ['id' => $id]);
+        $record = find_user_collection($userId, 'inventory', ['id' => $id]);
     } elseif ($detailType === 'customer') {
-        $record = find_collection('customers', ['id' => $id]);
+        $record = find_user_collection($userId, 'customers', ['id' => $id]);
     }
     if ($record) {
         echo "<div id='detail-modal' class='modal' style='display:block;'>";
@@ -232,30 +518,32 @@ if (isset($_GET['detail']) && isset($_GET['id'])) {
         else echo "<h2>Customer Details</h2>";
         echo "<button class='close-modal' onclick=\"document.getElementById('detail-modal').style.display='none';\">&times;</button>";
         echo "</div>";
-
         echo "<div style='line-height:1.6;'>";
-
         if ($detailType === 'invoice') {
             echo "<p><strong>Invoice ID:</strong> {$record['id']}</p>";
             echo "<p><strong>Date:</strong> {$record['date']}</p>";
             echo "<p><strong>Customer:</strong> {$record['customer_name']} ({$record['customer_phone']})</p>";
             if (!empty($record['customer_age'])) echo "<p><strong>Age:</strong> {$record['customer_age']}</p>";
-
             echo "<h3 style='margin-top:1.2rem;'>Items</h3><ul style='padding-left:1.2rem;'>";
             foreach ($record['items'] as $item) {
                 echo "<li>{$item['name']} × {$item['quantity']} @ \${$item['price_per_unit']} = \${$item['total']}</li>";
             }
             echo "</ul>";
-
             echo "<div style='margin-top:1rem; padding-top:1rem; border-top:1px solid #eee;'>";
             echo "<p><strong>Subtotal:</strong> $" . number_format($record['sub_total'], 2) . "</p>";
             echo "<p><strong>Discount:</strong> $" . number_format($record['discount'], 2) . "</p>";
             echo "<p><strong>Tax ({$record['tax']}%):</strong> $" . number_format($record['tax_amount'], 2) . "</p>";
             echo "<p><strong>Grand Total:</strong> <strong style='color:#e76f51;'>$" . number_format($record['grand_total'], 2) . "</strong></p>";
             echo "<p><strong>Profit:</strong> <span style='color:" . ($record['profit'] >= 0 ? "#2a9d8f" : "#e76f51") . ";'>\$" . number_format($record['profit'], 2) . "</span></p>";
+            echo "<div style='margin-top:1rem;'>";
+            echo "<p><strong>Pharmacy:</strong> {$user['name']}</p>";
+            echo "<p><strong>Address:</strong> {$user['address']}</p>";
+            echo "<p><strong>Email:</strong> {$user['email']}</p>";
+            echo "<p><strong>Phone:</strong> {$user['phone']}</p>";
+            echo "</div>";
+            echo "<button class='btn btn-primary' onclick=\"window.print();\" style='margin-top:1rem;'>Print Invoice</button>";
             echo "</div>";
         }
-
         elseif ($detailType === 'stock') {
             echo "<p><strong>Item Name:</strong> {$record['name']}</p>";
             echo "<p><strong>Current Quantity:</strong> {$record['quantity']}</p>";
@@ -263,7 +551,6 @@ if (isset($_GET['detail']) && isset($_GET['id'])) {
             echo "<p><strong>Sale Price (per unit):</strong> $" . number_format($record['price_per_unit'], 2) . "</p>";
             echo "<p><strong>Expiry Date:</strong> " . (!empty($record['expiry']) ? $record['expiry'] : "N/A") . "</p>";
         }
-
         elseif ($detailType === 'customer') {
             echo "<p><strong>Name:</strong> {$record['name']}</p>";
             echo "<p><strong>Phone:</strong> {$record['phone']}</p>";
@@ -282,51 +569,57 @@ if (isset($_GET['detail']) && isset($_GET['id'])) {
                 echo "</ul>";
             }
         }
-
         echo "</div>";
         echo "<button class='btn btn-primary' onclick=\"document.getElementById('detail-modal').style.display='none';\" style='margin-top:1.5rem;'>Close</button>";
         echo "</div></div>";
     }
 }
 
-function handle_export($type) {
-    $data = read_collection($type);
-    if (empty($data)) {
-        return;
-    }
-    $filename = "export_{$type}_" . date('Y-m-d') . ".csv";
-    header('Content-Type: text/csv');
-    header('Content-Disposition: attachment; filename="' . $filename . '"');
-    $output = fopen('php://output', 'w');
+function handle_export($userId, $type) {
     if ($type === 'inventory') {
+        $data = read_user_collection($userId, 'inventory');
+        if (empty($data)) return;
+        $filename = "export_inventory_" . date('Y-m-d') . ".csv";
+        header('Content-Type: text/csv');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        $output = fopen('php://output', 'w');
         fputcsv($output, ['ID', 'Name', 'Quantity', 'Purchase Cost', 'Price Per Unit', 'Expiry']);
         foreach ($data as $row) {
             fputcsv($output, [$row['id'], $row['name'], $row['quantity'], $row['purchase_cost'], $row['price_per_unit'], $row['expiry']]);
         }
+        fclose($output);
     } elseif ($type === 'sales') {
-        $invoices = read_collection('invoices');
+        $data = read_user_collection($userId, 'invoices');
+        if (empty($data)) return;
+        $filename = "export_sales_" . date('Y-m-d') . ".csv";
+        header('Content-Type: text/csv');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        $output = fopen('php://output', 'w');
         fputcsv($output, ['Invoice ID', 'Date', 'Customer Name', 'Customer Phone', 'Sub Total', 'Discount', 'Tax', 'Grand Total', 'Profit']);
-        foreach ($invoices as $row) {
+        foreach ($data as $row) {
             fputcsv($output, [$row['id'], $row['date'], $row['customer_name'], $row['customer_phone'], $row['sub_total'], $row['discount'], $row['tax'], $row['grand_total'], $row['profit']]);
         }
+        fclose($output);
     } elseif ($type === 'financial') {
-        $expenses = read_collection('expenses');
+        $data = read_user_collection($userId, 'expenses');
+        if (empty($data)) return;
+        $filename = "export_financial_" . date('Y-m-d') . ".csv";
+        header('Content-Type: text/csv');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        $output = fopen('php://output', 'w');
         fputcsv($output, ['ID', 'Name', 'Amount', 'Date']);
-        foreach ($expenses as $row) {
+        foreach ($data as $row) {
             fputcsv($output, [$row['id'], $row['name'], $row['amount'], $row['date']]);
         }
+        fclose($output);
     }
-    fclose($output);
     exit;
 }
+
 if (isset($_GET['export'])) {
-    handle_export($_GET['export']);
+    handle_export($userId, $_GET['export']);
 }
-$view = $_GET['view'] ?? 'dashboard';
-$inventory = read_collection('inventory');
-$invoices = read_collection('invoices');
-$expenses = read_collection('expenses');
-$customers = read_collection('customers');
+
 function predict_next_week_sales($invoices) {
     $dailyTotals = [];
     for ($i = 6; $i >= 0; $i--) {
@@ -348,6 +641,7 @@ function predict_next_week_sales($invoices) {
     $prediction = ($avg + $trend) * 7;
     return round(max(0, $prediction), 2);
 }
+
 function predict_low_stock_items($inventory, $invoices) {
     $itemUsage = [];
     $thirtyDaysAgo = date('Y-m-d', strtotime('-30 days'));
@@ -372,6 +666,7 @@ function predict_low_stock_items($inventory, $invoices) {
     usort($lowRisk, fn($a, $b) => $a['days_until_empty'] <=> $b['days_until_empty']);
     return $lowRisk;
 }
+
 function getDashboardStats($invoices, $expenses, $inventory) {
     $stats = [
         'total_revenue' => 0,
@@ -426,8 +721,15 @@ function getDashboardStats($invoices, $expenses, $inventory) {
     $stats['sales_last_7_days'] = $dailySales;
     return $stats;
 }
+
+$view = $_GET['view'] ?? 'dashboard';
+$inventory = read_user_collection($userId, 'inventory');
+$invoices = read_user_collection($userId, 'invoices');
+$expenses = read_user_collection($userId, 'expenses');
+$customers = read_user_collection($userId, 'customers');
 $dashboardData = getDashboardStats($invoices, $expenses, $inventory);
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -831,9 +1133,15 @@ $dashboardData = getDashboardStats($invoices, $expenses, $inventory);
                 </a>
             </li>
             <li>
-                <a href="/logout.php" class="<?php echo $view === 'customers' ? 'active' : ''; ?>">
+                <a href="?view=profile" class="<?php echo $view === 'profile' ? 'active' : ''; ?>">
+                    <span class="material-icons-sharp">person</span>
+                    Profile
+                </a>
+            </li>
+            <li>
+                <a href="?action=logout" class="">
                     <span class="material-icons-sharp">logout</span>
-                    logout
+                    Logout
                 </a>
             </li>
         </ul>
@@ -1168,6 +1476,55 @@ $dashboardData = getDashboardStats($invoices, $expenses, $inventory);
                 </table>
             </div>
         <?php endif; ?>
+        <?php if ($view === 'profile'): ?>
+            <div class="page-header">
+                <h1>Profile Settings</h1>
+            </div>
+            <div class="grid-container">
+                <div class="card">
+                    <div class="card-header"><h3>Edit Personal Information</h3></div>
+                    <div class="card-body">
+                        <form method="POST">
+                            <input type="hidden" name="action" value="edit_profile">
+                            <div class="form-group">
+                                <label for="profName">Name</label>
+                                <input type="text" class="form-control" id="profName" name="name" value="<?php echo htmlspecialchars($user['name']); ?>" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="profEmail">Email</label>
+                                <input type="email" class="form-control" id="profEmail" name="email" value="<?php echo htmlspecialchars($user['email']); ?>" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="profPhone">Phone</label>
+                                <input type="text" class="form-control" id="profPhone" name="phone" value="<?php echo htmlspecialchars($user['phone']); ?>" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="profAddress">Address</label>
+                                <input type="text" class="form-control" id="profAddress" name="address" value="<?php echo htmlspecialchars($user['address']); ?>" required>
+                            </div>
+                            <button type="submit" class="btn btn-primary">Update Profile</button>
+                        </form>
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-header"><h3>Change Password</h3></div>
+                    <div class="card-body">
+                        <form method="POST">
+                            <input type="hidden" name="action" value="change_password">
+                            <div class="form-group">
+                                <label for="currentPass">Current Password</label>
+                                <input type="password" class="form-control" id="currentPass" name="current_password" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="newPass">New Password</label>
+                                <input type="password" class="form-control" id="newPass" name="new_password" required minlength="6">
+                            </div>
+                            <button type="submit" class="btn btn-primary">Change Password</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        <?php endif; ?>
     </main>
     <div id="addStockModal" class="modal">
         <div class="modal-content">
@@ -1373,40 +1730,6 @@ $dashboardData = getDashboardStats($invoices, $expenses, $inventory);
                 });
             }
             <?php endif; ?>
-            async function editInvoice(id) {
-                const inv = await apiRequest('get_invoice', { id });
-                if (!inv) return showToast('Invoice not found', 'error');
-                
-                // Set form values
-                document.getElementById('patient_name').value = inv.patient_name || '';
-                document.getElementById('age').value = inv.age || '';
-                document.getElementById('gender').value = inv.gender || '';
-                document.getElementById('phone').value = inv.phone || '';
-                document.getElementById('weight').value = inv.weight || '';
-                document.getElementById('symptoms').value = (inv.symptoms || []).join(', ');
-                document.getElementById('diagnoses').value = (inv.diagnoses || []).join(', ');
-                document.getElementById('discount_percent').value = inv.discount_percent || 0;
-                document.getElementById('tax_percent').value = inv.tax_percent || 0;
-                
-                // Set medicines and services
-                medicinesList = Array.isArray(inv.medicines) ? inv.medicines : [];
-                servicesList = Array.isArray(inv.services) ? inv.services : [];
-                
-                renderMedicinesList();
-                renderServicesList();
-                
-                // Store the invoice ID for update
-                currentInvoiceId = id;
-                
-                // Change form title and submit button
-                document.querySelector('#invoice-modal .modal-title').textContent = 'Edit Invoice';
-                const submitBtn = document.querySelector('#invoice-form [type="submit"]');
-                submitBtn.textContent = 'Update Invoice';
-                submitBtn.dataset.action = 'update_invoice';
-                
-                // Show the form
-                openModal(modals.invoice);
-            }
             const invoiceItemTemplate = `
                 <div class="invoice-item">
                     <div class="form-group item-name">
